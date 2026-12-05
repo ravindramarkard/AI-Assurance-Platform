@@ -22,9 +22,16 @@ INTEGRATION_CONFIG_KEYS = (
     "gitlab_base_url",
     "gitlab_access_token",
     "gitlab_project_id",
+    "testrail_base_url",
+    "testrail_email",
+    "testrail_api_key",
+    "testrail_project_id",
+    "testrail_suite_id",
 )
 
-SECRET_KEYS = frozenset({"jira_api_token", "confluence_api_token", "gitlab_access_token"})
+SECRET_KEYS = frozenset(
+    {"jira_api_token", "confluence_api_token", "gitlab_access_token", "testrail_api_key"}
+)
 
 
 def default_integration_config() -> dict[str, Any]:
@@ -43,6 +50,11 @@ def default_integration_config() -> dict[str, Any]:
         "gitlab_base_url": "",
         "gitlab_access_token": "",
         "gitlab_project_id": "",
+        "testrail_base_url": "",
+        "testrail_email": "",
+        "testrail_api_key": "",
+        "testrail_project_id": "",
+        "testrail_suite_id": "",
     }
 
 

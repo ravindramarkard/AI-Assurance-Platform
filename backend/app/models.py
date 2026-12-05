@@ -133,7 +133,7 @@ class ConfluencePageRequest(BaseModel):
 
 
 class IntegrationTestRequest(BaseModel):
-    service: Literal["jira", "confluence", "keycloak", "gitlab"] = "jira"
+    service: Literal["jira", "confluence", "keycloak", "gitlab", "testrail"] = "jira"
     project_id: str | None = None
 
 

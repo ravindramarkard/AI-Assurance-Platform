@@ -254,6 +254,16 @@ def is_chat_only(task: str) -> bool:
     if is_console_intent_chat(text):
         return True
 
+    from .testcase_agent import is_testcase_agent_chat
+
+    if is_testcase_agent_chat(text):
+        return True
+
+    from .knowledge_agent import is_knowledge_question
+
+    if is_knowledge_question(text):
+        return True
+
     if is_local_attachment_task(task):
         return False  # handled as attachment path, not generic chat
 
@@ -310,7 +320,13 @@ _WORKSPACE_ACTIONS_HINT = (
     'For this workspace, I can also: "run API regression" / "show last API report" / '
     '"run endpoint GET /pets", "run agent regression" / "A2A go-live status", and '
     '"red team status" / "show bypasses" — routed to this workspace\'s linked API Test, '
-    "A2A, and Red Team projects (no browser needed)."
+    "A2A, and Red Team projects (no browser needed). "
+    'I can also answer knowledge questions from Jira/Confluence/TestRail, e.g. '
+    '"what\'s the status of PROJ-123?" or "summarize the deployment runbook" '
+    "(configure them in Project → Configuration → Integrations). "
+    'And: "generate test cases from PROJ-123" → review in chat → "push these test cases to '
+    'testrail" (into the configured project/suite) or "run these test cases on the browser" '
+    "to execute them as real Agent Browser runs."
 )
 
 
