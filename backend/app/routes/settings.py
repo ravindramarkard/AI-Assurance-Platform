@@ -34,6 +34,20 @@ ALLOWED = {
     "max_concurrent_agents",
     "ui_theme",
     "ui_locale",
+    "ui_font",
+    "ui_font_size",
+    "ui_console_agentbrowser",
+    "ui_console_a2a",
+    "ui_console_redteam",
+    "ui_console_apitest",
+    "ui_sidebar_collapsed",
+    "ui_sidebar_width",
+    "ui_right_panel_hidden",
+    "ui_right_panel_width",
+    "api_test_selected_project_id",
+    "agent_browser_selected_project_id",
+    "a2a_selected_project_id",
+    "redteam_selected_project_id",
     "atlassian_deployment",
     "jira_auth_type",
     "jira_base_url",
@@ -88,9 +102,34 @@ async def update_settings(body: SettingsUpdate):
                 await db.set_setting(k, mode)
         elif k == "screenshot_archive_user_set":
             await db.set_setting(k, "true" if v else "false")
-        elif k == "keycloak_enabled":
+        elif k in (
+            "keycloak_enabled",
+            "ui_console_agentbrowser",
+            "ui_console_a2a",
+            "ui_console_redteam",
+            "ui_console_apitest",
+            "ui_sidebar_collapsed",
+            "ui_right_panel_hidden",
+        ):
             await db.set_setting(k, "true" if v else "false")
-            env_settings.keycloak_enabled = bool(v)
+            if k == "keycloak_enabled":
+                env_settings.keycloak_enabled = bool(v)
+        elif k in ("ui_sidebar_width", "ui_right_panel_width"):
+            try:
+                n = max(160, min(int(v), 1200))
+            except (TypeError, ValueError):
+                continue
+            await db.set_setting(k, str(n))
+        elif k == "ui_font":
+            font = str(v).strip().lower()
+            if font not in ("inter", "system", "source", "plex", "serif", "mono"):
+                font = "inter"
+            await db.set_setting(k, font)
+        elif k == "ui_font_size":
+            size = str(v).strip().lower()
+            if size not in ("sm", "md", "lg", "xl"):
+                size = "md"
+            await db.set_setting(k, size)
         elif k == "llm_vision_mode":
             mode = str(v).strip().lower()
             if mode not in ("auto", "on", "off"):

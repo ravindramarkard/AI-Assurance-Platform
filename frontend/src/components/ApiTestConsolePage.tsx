@@ -20,6 +20,8 @@ import { connectApiRunWs } from '../ws'
 
 type Props = {
   sessions: Session[]
+  /** API Test project id linked to the currently selected Command Agent workspace. */
+  linkedProjectId?: string
 }
 
 type ApiTab =
@@ -33,7 +35,9 @@ type ApiTab =
 type EndpointStatus = 'pass' | 'fail' | 'drift'
 type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
 
-const PROJECT_KEY = 'api_test_project_id'
+function persistSelectedProject(id: string) {
+  void api.updateSettings({ api_test_selected_project_id: id }).catch(() => {})
+}
 
 function IconOverview({ className = 'w-4 h-4' }: { className?: string }) {
   return (
@@ -1415,11 +1419,11 @@ function AllureReportView({
   )
 }
 
-export default function ApiTestConsolePage({ sessions: _sessions }: Props) {
+export default function ApiTestConsolePage({ sessions: _sessions, linkedProjectId }: Props) {
   const { t } = usePreferences()
   const [tab, setTab] = useState<ApiTab>('overview')
   const [projects, setProjects] = useState<ApiProject[]>([])
-  const [projectId, setProjectId] = useState<string>(() => localStorage.getItem(PROJECT_KEY) || '')
+  const [projectId, setProjectId] = useState('')
   const [overview, setOverview] = useState<ApiOverview | null>(null)
   const [endpoints, setEndpoints] = useState<ApiEndpoint[]>([])
   const [flows, setFlows] = useState<ApiFlow[]>([])
@@ -1493,11 +1497,24 @@ export default function ApiTestConsolePage({ sessions: _sessions }: Props) {
     const list = await api.listApiProjects()
     setProjects(list)
     if (!projectId && list.length) {
-      setProjectId(list[0].id)
-      localStorage.setItem(PROJECT_KEY, list[0].id)
+      let selected = list[0].id
+      try {
+        const s = await api.getSettings()
+        const saved = (s.api_test_selected_project_id || '').trim()
+        if (saved && list.some((p) => p.id === saved)) selected = saved
+      } catch {
+        /* ignore */
+      }
+      // The workspace's linked API project wins so the console stays in sync
+      // with whichever Command Agent workspace is currently selected.
+      if (linkedProjectId && list.some((p) => p.id === linkedProjectId)) {
+        selected = linkedProjectId
+      }
+      setProjectId(selected)
+      persistSelectedProject(selected)
     }
     return list
-  }, [projectId])
+  }, [projectId, linkedProjectId])
 
   const loadRunSteps = useCallback(async (runId: string) => {
     const steps = await api.getApiRunSteps(runId)
@@ -1569,7 +1586,7 @@ export default function ApiTestConsolePage({ sessions: _sessions }: Props) {
 
   useEffect(() => {
     if (!projectId) return
-    localStorage.setItem(PROJECT_KEY, projectId)
+    persistSelectedProject(projectId)
     loadProjectData(projectId).catch((e) => setError(String(e.message || e)))
   }, [projectId, loadProjectData])
 
@@ -2060,7 +2077,7 @@ export default function ApiTestConsolePage({ sessions: _sessions }: Props) {
         openapi_url: '',
       })
       setProjectId(p.id)
-      localStorage.setItem(PROJECT_KEY, p.id)
+      persistSelectedProject(p.id)
       await refreshProjects()
       await loadProjectData(p.id)
       setTab('configuration')
@@ -2075,7 +2092,7 @@ export default function ApiTestConsolePage({ sessions: _sessions }: Props) {
     if (!window.confirm(t('apiDeleteProjectConfirm').replace('{name}', label))) return
     withBusy(t('apiDeletingProject'), async () => {
       await api.deleteApiProject(projectId)
-      localStorage.removeItem(PROJECT_KEY)
+      persistSelectedProject('')
       setProjectId('')
       setOverview(null)
       setEndpoints([])
@@ -2091,7 +2108,7 @@ export default function ApiTestConsolePage({ sessions: _sessions }: Props) {
       const list = await refreshProjects()
       if (list.length) {
         setProjectId(list[0].id)
-        localStorage.setItem(PROJECT_KEY, list[0].id)
+        persistSelectedProject(list[0].id)
         await loadProjectData(list[0].id)
       }
     })

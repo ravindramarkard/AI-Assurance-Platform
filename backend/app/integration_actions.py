@@ -9,7 +9,7 @@ from typing import Any
 
 from . import atlassian, db
 from .config import session_dir
-from .llm_factory import effective_settings
+from .project_integrations import merged_integration_settings
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +86,7 @@ def _extract_summary(text: str, fallback: str) -> str:
     m = _SUMMARY_AFTER.search(text or "")
     if m and m.group(1).strip():
         return m.group(1).strip()[:255]
-    return (fallback or "Issue from AgentBrowser")[:255]
+    return (fallback or "Issue from Command Agent")[:255]
 
 
 def _norm_auth_type(raw: object) -> str:
@@ -136,10 +136,10 @@ def _jira_need(s: dict[str, str]) -> str | None:
     if not _product_auth_ok(s, kind="jira"):
         return (
             "Jira is optional and is not configured in this workspace. "
-            "Open Settings → Jira & Confluence to add Jira credentials."
+            "Open Project → Configuration → Integrations to add Jira credentials."
         )
     if not s["jira_base_url"]:
-        return "Jira needs a base URL in Settings → Jira & Confluence."
+        return "Jira needs a base URL in Project → Configuration → Integrations."
     return None
 
 
@@ -147,11 +147,11 @@ def _confluence_need(s: dict[str, str]) -> str | None:
     if not _product_auth_ok(s, kind="confluence"):
         return (
             "Confluence is optional and is not configured in this workspace. "
-            "Open Settings → Jira & Confluence to add Confluence credentials."
+            "Open Project → Configuration → Integrations to add Confluence credentials."
         )
     if not s["confluence_base_url"] or not s["confluence_space_key"]:
         return (
-            "Confluence needs a base URL and space key in Settings → Jira & Confluence."
+            "Confluence needs a base URL and space key in Project → Configuration → Integrations."
         )
     return None
 
@@ -217,7 +217,7 @@ def _find_or_build_report_bytes(session_id: str, sess: dict[str, Any] | None, ms
         if p.is_file():
             return p.read_bytes(), p.name
     # Generate a minimal HTML report from session
-    title = str((sess or {}).get("title") or (sess or {}).get("task") or "AgentBrowser report")
+    title = str((sess or {}).get("title") or (sess or {}).get("task") or "Command Agent report")
     html_doc = (
         "<!DOCTYPE html><html><head><meta charset='utf-8'><title>"
         + html.escape(title)
@@ -252,11 +252,12 @@ async def try_integration_from_chat(session_id: str, content: str) -> str | None
     if not kind:
         return None
 
-    s = _cfg(await effective_settings())
-    dep: atlassian.Deployment = "cloud" if s["atlassian_deployment"] == "cloud" else "server"
     sess = await db.get_session(session_id)
+    pid = str((sess or {}).get("project_id") or "").strip() or None
+    s = _cfg(await merged_integration_settings(pid))
+    dep: atlassian.Deployment = "cloud" if s["atlassian_deployment"] == "cloud" else "server"
     msgs = await db.list_messages(session_id)
-    fallback_title = (sess or {}).get("title") or (sess or {}).get("task") or "AgentBrowser session"
+    fallback_title = (sess or {}).get("title") or (sess or {}).get("task") or "Command Agent session"
     summary = _extract_summary(content, str(fallback_title))
 
     try:

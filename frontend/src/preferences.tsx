@@ -4,9 +4,11 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
+import { api } from './api'
 import { ar } from './i18n/locales/ar'
 import { en, type MessageKey } from './i18n/locales/en'
 import { hi } from './i18n/locales/hi'
@@ -48,14 +50,22 @@ export const FONT_SIZE_OPTIONS: UiFontSize[] = ['sm', 'md', 'lg', 'xl']
 
 const LIGHT_THEMES = new Set<ResolvedTheme>(['light', 'solar', 'matcha'])
 
-const THEME_KEY = 'aip_theme'
-const LOCALE_KEY = 'aip_locale'
-const FONT_KEY = 'aip_font'
-const FONT_SIZE_KEY = 'aip_font_size'
-const CONSOLE_A2A_KEY = 'aip_console_a2a'
-const CONSOLE_REDTEAM_KEY = 'aip_console_redteam'
-const CONSOLE_APITEST_KEY = 'aip_console_apitest'
-const CONSOLE_AGENTBROWSER_KEY = 'aip_console_agentbrowser'
+/** Legacy browser keys — migrated once into Postgres then removed. */
+const LEGACY_LOCAL_KEYS = [
+  'aip_theme',
+  'aip_locale',
+  'aip_font',
+  'aip_font_size',
+  'aip_console_a2a',
+  'aip_console_redteam',
+  'aip_console_apitest',
+  'aip_console_agentbrowser',
+  'aip_sidebar_collapsed',
+  'aip_sidebar_width',
+  'aip_right_panel_hidden',
+  'aip_right_panel_width',
+  'api_test_project_id',
+] as const
 
 const catalogs: Record<Locale, Record<MessageKey, string>> = { en, ar, hi }
 
@@ -64,9 +74,11 @@ export type ConsoleFeatures = {
   a2a: boolean
   redteam: boolean
   apitest: boolean
+  qeagent: boolean
 }
 
 type PreferencesContextValue = {
+  ready: boolean
   theme: ThemeMode
   resolvedTheme: ResolvedTheme
   colorScheme: 'dark' | 'light'
@@ -79,6 +91,14 @@ type PreferencesContextValue = {
   setLocale: (l: Locale) => void
   consoles: ConsoleFeatures
   setConsoleEnabled: (id: keyof ConsoleFeatures, enabled: boolean) => void
+  sidebarCollapsed: boolean
+  setSidebarCollapsed: (v: boolean) => void
+  sidebarWidth: number
+  setSidebarWidth: (w: number, opts?: { persist?: boolean }) => void
+  rightPanelHidden: boolean
+  setRightPanelHidden: (v: boolean) => void
+  rightPanelWidth: number
+  setRightPanelWidth: (w: number, opts?: { persist?: boolean }) => void
   t: (key: MessageKey) => string
   dir: 'ltr' | 'rtl'
 }
@@ -101,46 +121,54 @@ export function isLightTheme(theme: ResolvedTheme): boolean {
   return LIGHT_THEMES.has(theme)
 }
 
-function readStoredTheme(): ThemeMode {
-  const v = localStorage.getItem(THEME_KEY)
-  // Former "Black & white" (contrast) → Light
-  if (v === 'contrast') return 'light'
-  if (isThemeMode(v)) return v
-  return 'dark'
-}
-
-function readStoredLocale(): Locale {
-  const v = localStorage.getItem(LOCALE_KEY)
-  if (v === 'en' || v === 'ar' || v === 'hi') return v
-  return 'en'
-}
-
-function readStoredFont(): UiFont {
-  const v = localStorage.getItem(FONT_KEY)
-  if (isUiFont(v)) return v
-  return 'inter'
-}
-
-function readStoredFontSize(): UiFontSize {
-  const v = localStorage.getItem(FONT_SIZE_KEY)
-  if (isUiFontSize(v)) return v
-  return 'md'
-}
-
-function readStoredBool(key: string, fallback = true): boolean {
-  const v = localStorage.getItem(key)
-  if (v === '0' || v === 'false') return false
-  if (v === '1' || v === 'true') return true
-  return fallback
-}
-
-function readStoredConsoles(): ConsoleFeatures {
-  return {
-    agentbrowser: readStoredBool(CONSOLE_AGENTBROWSER_KEY, true),
-    a2a: readStoredBool(CONSOLE_A2A_KEY, true),
-    redteam: readStoredBool(CONSOLE_REDTEAM_KEY, true),
-    apitest: readStoredBool(CONSOLE_APITEST_KEY, true),
+function clearLegacyLocalStorage() {
+  try {
+    for (const k of LEGACY_LOCAL_KEYS) localStorage.removeItem(k)
+  } catch {
+    /* ignore */
   }
+}
+
+function legacyLocalPatch(): Record<string, unknown> {
+  const patch: Record<string, unknown> = {}
+  try {
+    const theme = localStorage.getItem('aip_theme')
+    if (theme === 'contrast') patch.ui_theme = 'light'
+    else if (isThemeMode(theme)) patch.ui_theme = theme
+    const locale = localStorage.getItem('aip_locale')
+    if (locale === 'en' || locale === 'ar' || locale === 'hi') patch.ui_locale = locale
+    const font = localStorage.getItem('aip_font')
+    if (isUiFont(font)) patch.ui_font = font
+    const fontSize = localStorage.getItem('aip_font_size')
+    if (isUiFontSize(fontSize)) patch.ui_font_size = fontSize
+    const bool = (key: string) => {
+      const v = localStorage.getItem(key)
+      if (v === '0' || v === 'false') return false
+      if (v === '1' || v === 'true') return true
+      return null
+    }
+    const ab = bool('aip_console_agentbrowser')
+    if (ab !== null) patch.ui_console_agentbrowser = ab
+    const a2a = bool('aip_console_a2a')
+    if (a2a !== null) patch.ui_console_a2a = a2a
+    const rt = bool('aip_console_redteam')
+    if (rt !== null) patch.ui_console_redteam = rt
+    const at = bool('aip_console_apitest')
+    if (at !== null) patch.ui_console_apitest = at
+    const sc = bool('aip_sidebar_collapsed')
+    if (sc !== null) patch.ui_sidebar_collapsed = sc
+    const rph = bool('aip_right_panel_hidden')
+    if (rph !== null) patch.ui_right_panel_hidden = rph
+    const sw = Number(localStorage.getItem('aip_sidebar_width'))
+    if (Number.isFinite(sw) && sw >= 160) patch.ui_sidebar_width = Math.round(sw)
+    const rw = Number(localStorage.getItem('aip_right_panel_width'))
+    if (Number.isFinite(rw) && rw >= 160) patch.ui_right_panel_width = Math.round(rw)
+    const pid = localStorage.getItem('api_test_project_id')
+    if (pid) patch.api_test_selected_project_id = pid
+  } catch {
+    /* ignore */
+  }
+  return patch
 }
 
 export function resolveTheme(mode: ThemeMode): ResolvedTheme {
@@ -158,7 +186,6 @@ function applyDom(
 ) {
   const root = document.documentElement
   const scheme = isLightTheme(theme) ? 'light' : 'dark'
-  // Set scheme + theme together so text remaps never fight surface colors
   root.setAttribute('data-scheme', scheme)
   root.setAttribute('data-theme', theme)
   root.setAttribute('data-font', font)
@@ -166,49 +193,90 @@ function applyDom(
   root.lang = locale
   root.dir = locale === 'ar' ? 'rtl' : 'ltr'
   root.style.colorScheme = scheme
-  // Clear any stale inline colors from prior experiments
   root.style.removeProperty('color')
   root.style.removeProperty('background')
 }
 
+async function persist(patch: Record<string, unknown>) {
+  try {
+    await api.updateSettings(patch)
+  } catch {
+    /* ignore offline / startup races */
+  }
+}
+
 export function PreferencesProvider({ children }: { children: ReactNode }) {
-  const [theme, setThemeState] = useState<ThemeMode>(() =>
-    typeof window !== 'undefined' ? readStoredTheme() : 'dark',
-  )
-  const [locale, setLocaleState] = useState<Locale>(() =>
-    typeof window !== 'undefined' ? readStoredLocale() : 'en',
-  )
-  const [font, setFontState] = useState<UiFont>(() =>
-    typeof window !== 'undefined' ? readStoredFont() : 'inter',
-  )
-  const [fontSize, setFontSizeState] = useState<UiFontSize>(() =>
-    typeof window !== 'undefined' ? readStoredFontSize() : 'md',
-  )
-  const [consoles, setConsoles] = useState<ConsoleFeatures>(() =>
-    typeof window !== 'undefined'
-      ? readStoredConsoles()
-      : { agentbrowser: true, a2a: true, redteam: true, apitest: true },
-  )
-  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
-    typeof window !== 'undefined' ? resolveTheme(readStoredTheme()) : 'dark',
-  )
+  const [ready, setReady] = useState(false)
+  const [theme, setThemeState] = useState<ThemeMode>('dark')
+  const [locale, setLocaleState] = useState<Locale>('en')
+  const [font, setFontState] = useState<UiFont>('inter')
+  const [fontSize, setFontSizeState] = useState<UiFontSize>('md')
+  const [consoles, setConsoles] = useState<ConsoleFeatures>({
+    agentbrowser: true,
+    a2a: true,
+    redteam: true,
+    apitest: true,
+    qeagent: true,
+  })
+  const [sidebarCollapsed, setSidebarCollapsedState] = useState(false)
+  const [sidebarWidth, setSidebarWidthState] = useState(288)
+  const [rightPanelHidden, setRightPanelHiddenState] = useState(false)
+  const [rightPanelWidth, setRightPanelWidthState] = useState(380)
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>('dark')
+  const hydrated = useRef(false)
+
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const localPatch = legacyLocalPatch()
+      try {
+        if (Object.keys(localPatch).length) {
+          await persist(localPatch)
+        }
+        const s = await api.getSettings()
+        if (cancelled) return
+        const th = s.ui_theme === 'contrast' ? 'light' : s.ui_theme
+        if (isThemeMode(th)) setThemeState(th)
+        if (s.ui_locale === 'en' || s.ui_locale === 'ar' || s.ui_locale === 'hi') {
+          setLocaleState(s.ui_locale)
+        }
+        if (isUiFont(s.ui_font)) setFontState(s.ui_font)
+        if (isUiFontSize(s.ui_font_size)) setFontSizeState(s.ui_font_size)
+        setConsoles({
+          agentbrowser: s.ui_console_agentbrowser !== false,
+          a2a: s.ui_console_a2a !== false,
+          redteam: s.ui_console_redteam !== false,
+          apitest: s.ui_console_apitest !== false,
+          qeagent: s.ui_console_qeagent !== false,
+        })
+        setSidebarCollapsedState(!!s.ui_sidebar_collapsed)
+        if (typeof s.ui_sidebar_width === 'number' && s.ui_sidebar_width >= 160) {
+          setSidebarWidthState(s.ui_sidebar_width)
+        }
+        setRightPanelHiddenState(!!s.ui_right_panel_hidden)
+        if (typeof s.ui_right_panel_width === 'number' && s.ui_right_panel_width >= 160) {
+          setRightPanelWidthState(s.ui_right_panel_width)
+        }
+      } catch {
+        /* keep defaults */
+      } finally {
+        clearLegacyLocalStorage()
+        if (!cancelled) {
+          hydrated.current = true
+          setReady(true)
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     const resolved = resolveTheme(theme)
     setResolvedTheme(resolved)
     applyDom(resolved, locale, font, fontSize)
-    localStorage.setItem(THEME_KEY, theme)
-    localStorage.setItem(LOCALE_KEY, locale)
-    localStorage.setItem(FONT_KEY, font)
-    localStorage.setItem(FONT_SIZE_KEY, fontSize)
   }, [theme, locale, font, fontSize])
-
-  useEffect(() => {
-    localStorage.setItem(CONSOLE_AGENTBROWSER_KEY, consoles.agentbrowser ? '1' : '0')
-    localStorage.setItem(CONSOLE_A2A_KEY, consoles.a2a ? '1' : '0')
-    localStorage.setItem(CONSOLE_REDTEAM_KEY, consoles.redteam ? '1' : '0')
-    localStorage.setItem(CONSOLE_APITEST_KEY, consoles.apitest ? '1' : '0')
-  }, [consoles])
 
   useEffect(() => {
     if (theme !== 'system') return
@@ -222,12 +290,60 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     return () => mq.removeEventListener('change', onChange)
   }, [theme, locale, font, fontSize])
 
-  const setTheme = useCallback((t: ThemeMode) => setThemeState(t), [])
-  const setLocale = useCallback((l: Locale) => setLocaleState(l), [])
-  const setFont = useCallback((f: UiFont) => setFontState(f), [])
-  const setFontSize = useCallback((s: UiFontSize) => setFontSizeState(s), [])
+  const setTheme = useCallback((t: ThemeMode) => {
+    setThemeState(t)
+    if (hydrated.current) void persist({ ui_theme: t })
+  }, [])
+  const setLocale = useCallback((l: Locale) => {
+    setLocaleState(l)
+    if (hydrated.current) void persist({ ui_locale: l })
+  }, [])
+  const setFont = useCallback((f: UiFont) => {
+    setFontState(f)
+    if (hydrated.current) void persist({ ui_font: f })
+  }, [])
+  const setFontSize = useCallback((s: UiFontSize) => {
+    setFontSizeState(s)
+    if (hydrated.current) void persist({ ui_font_size: s })
+  }, [])
   const setConsoleEnabled = useCallback((id: keyof ConsoleFeatures, enabled: boolean) => {
-    setConsoles((prev) => ({ ...prev, [id]: enabled }))
+    setConsoles((prev) => {
+      const next = { ...prev, [id]: enabled }
+      if (hydrated.current) {
+        const key =
+          id === 'agentbrowser'
+            ? 'ui_console_agentbrowser'
+            : id === 'a2a'
+              ? 'ui_console_a2a'
+              : id === 'redteam'
+                ? 'ui_console_redteam'
+                : id === 'apitest'
+                  ? 'ui_console_apitest'
+                  : 'ui_console_qeagent'
+        void persist({ [key]: enabled })
+      }
+      return next
+    })
+  }, [])
+  const setSidebarCollapsed = useCallback((v: boolean) => {
+    setSidebarCollapsedState(v)
+    if (hydrated.current) void persist({ ui_sidebar_collapsed: v })
+  }, [])
+  const setSidebarWidth = useCallback((w: number, opts?: { persist?: boolean }) => {
+    setSidebarWidthState(w)
+    if (hydrated.current && opts?.persist !== false) {
+      void persist({ ui_sidebar_width: Math.round(w) })
+    }
+  }, [])
+  const setRightPanelHidden = useCallback((v: boolean) => {
+    setRightPanelHiddenState(v)
+    if (hydrated.current) void persist({ ui_right_panel_hidden: v })
+  }, [])
+  const setRightPanelWidth = useCallback((w: number, opts?: { persist?: boolean }) => {
+    setRightPanelWidthState(w)
+    if (hydrated.current && opts?.persist !== false) {
+      void persist({ ui_right_panel_width: Math.round(w) })
+    }
   }, [])
 
   const t = useCallback(
@@ -239,6 +355,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(
     () => ({
+      ready,
       theme,
       resolvedTheme,
       colorScheme,
@@ -251,10 +368,19 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       setLocale,
       consoles,
       setConsoleEnabled,
+      sidebarCollapsed,
+      setSidebarCollapsed,
+      sidebarWidth,
+      setSidebarWidth,
+      rightPanelHidden,
+      setRightPanelHidden,
+      rightPanelWidth,
+      setRightPanelWidth,
       t,
       dir: (locale === 'ar' ? 'rtl' : 'ltr') as 'ltr' | 'rtl',
     }),
     [
+      ready,
       theme,
       resolvedTheme,
       colorScheme,
@@ -267,6 +393,14 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       setLocale,
       consoles,
       setConsoleEnabled,
+      sidebarCollapsed,
+      setSidebarCollapsed,
+      sidebarWidth,
+      setSidebarWidth,
+      rightPanelHidden,
+      setRightPanelHidden,
+      rightPanelWidth,
+      setRightPanelWidth,
       t,
     ],
   )

@@ -69,7 +69,13 @@ async def _fire_agent_job(job: dict) -> str:
     nxt = await _claim_job_slot(job)
     task_text = _build_task(job)
     title_prefix = (job.get("name") or "Scheduled").strip() or "Scheduled"
-    session = await db.create_session(task_text, job.get("model"), job.get("llm_provider"))
+    project_id = (job.get("project_id") or "").strip() or None
+    session = await db.create_session(
+        task_text,
+        job.get("model"),
+        job.get("llm_provider"),
+        project_id=project_id,
+    )
     sid = session["id"]
     await db.update_session(sid, title=f"[sched] {title_prefix}"[:60])
     session_dir(sid)
@@ -139,14 +145,150 @@ async def _fire_api_test_job(job: dict) -> str:
     return run_id
 
 
+async def _fire_qe_regression_job(job: dict) -> str:
+    """Start QE Agent regression run(s). Returns the primary qe_run id.
+
+    Modes (payload.auto_run_mode, default ``latest``):
+    - ``latest`` — one run for a fixed mr_ref, or the most recently updated open MR
+    - ``all_open`` — one concurrent run per open MR (up to 20)
+    - ``after_merge`` — promote/build full library cases from a newly merged MR, then run the suite
+    """
+    from .qe_agent import service as qe_service
+
+    nxt = await _claim_job_slot(job)
+    payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    project_id = str(payload.get("project_id") or "").strip()
+    if not project_id:
+        raise ValueError("qe_regression scheduled job missing payload.project_id")
+
+    mode = str(payload.get("auto_run_mode") or "latest").strip().lower()
+    if mode not in ("latest", "all_open", "after_merge", "off"):
+        mode = "latest"
+    if mode == "off":
+        raise ValueError("Automatic MR runs are disabled for this QE project (auto_run_mode=off)")
+
+    options = payload.get("options") if isinstance(payload.get("options"), dict) else {}
+    mr_ref = str(payload.get("mr_ref") or "").strip()
+
+    if mode == "after_merge":
+        mr = await qe_service.pick_merged_mr_for_suite(
+            project_id, mr_ref=mr_ref or None
+        )
+        if not mr:
+            logger.info(
+                "scheduled qe_regression job %s — no new merged MR needing full suite; next=%s",
+                job["id"],
+                nxt,
+            )
+            await db.update_scheduled_job(job["id"], last_run_id=job.get("last_run_id"))
+            return str(job.get("last_run_id") or "")
+        run = await qe_service.create_full_suite_run(
+            project_id,
+            mr_ref=str(mr.get("iid") or mr.get("external_id") or ""),
+            options=options,
+        )
+        run_id = str(run.get("id") or "")
+        await db.update_scheduled_job(job["id"], last_run_id=run_id or None)
+        logger.info(
+            "scheduled qe_regression job %s fired after_merge → run %s (project=%s mr=%s); next=%s",
+            job["id"],
+            run_id,
+            project_id,
+            mr.get("iid"),
+            nxt,
+        )
+        return run_id
+
+    if mode == "all_open" and not mr_ref:
+        mrs = await qe_service.sync_merge_requests(project_id, state="opened")
+        if not mrs:
+            raise ValueError("No open merge requests to regress for this QE project")
+        refs = [str(m.get("iid") or m.get("external_id") or "").strip() for m in mrs]
+        refs = [r for r in refs if r][:20]
+        # Skip MRs already completed/running at the same head_sha.
+        runs = await qe_service.create_runs_bulk(
+            project_id, refs, options=options, skip_already_tested=True
+        )
+        run_id = str((runs[0] if runs else {}).get("id") or "")
+        await db.update_scheduled_job(job["id"], last_run_id=run_id or None)
+        logger.info(
+            "scheduled qe_regression job %s fired → %s new run(s) all_open "
+            "(skipped already-tested; project=%s); next=%s",
+            job["id"],
+            len(runs),
+            project_id,
+            nxt,
+        )
+        return run_id
+
+    if not mr_ref:
+        mrs = await qe_service.sync_merge_requests(project_id, state="opened")
+        if not mrs:
+            raise ValueError("No open merge requests to regress for this QE project")
+        mrs.sort(key=lambda m: m.get("updated_at") or "", reverse=True)
+        # Prefer the latest open MR that still needs a test at current SHA.
+        chosen = None
+        for candidate in mrs:
+            cov = await qe_service.mr_test_coverage(project_id, candidate)
+            if cov.get("test_status") == "untested":
+                chosen = candidate
+                break
+        if not chosen:
+            logger.info(
+                "scheduled qe_regression job %s — all open MRs already tested/running; next=%s",
+                job["id"],
+                nxt,
+            )
+            await db.update_scheduled_job(job["id"], last_run_id=job.get("last_run_id"))
+            return str(job.get("last_run_id") or "")
+        mr_ref = str(chosen.get("iid") or chosen.get("external_id"))
+
+    # Fixed mr_ref: still skip if that commit was already tested (auto only).
+    mrs = await db.list_qe_merge_requests(project_id)
+    mr_row = next(
+        (m for m in mrs if str(m.get("iid")) == mr_ref or str(m.get("external_id")) == mr_ref),
+        None,
+    )
+    if mr_row:
+        cov = await qe_service.mr_test_coverage(project_id, mr_row)
+        if cov.get("test_status") in ("tested", "running"):
+            logger.info(
+                "scheduled qe_regression job %s skip MR %s — already %s at %s; next=%s",
+                job["id"],
+                mr_ref,
+                cov.get("test_status"),
+                (cov.get("tested_head_sha") or "")[:8],
+                nxt,
+            )
+            existing = str(cov.get("tested_run_id") or job.get("last_run_id") or "")
+            await db.update_scheduled_job(job["id"], last_run_id=existing or None)
+            return existing
+
+    run = await qe_service.create_run(project_id, mr_ref, options=options)
+    run_id = str(run.get("id") or "")
+    await db.update_scheduled_job(job["id"], last_run_id=run_id or None)
+    logger.info(
+        "scheduled qe_regression job %s fired → run %s (project=%s mr=%s); next=%s",
+        job["id"],
+        run_id,
+        project_id,
+        mr_ref,
+        nxt,
+    )
+    return run_id
+
+
 async def fire_job(job: dict) -> str | None:
     """
     Fire a due (or manual) scheduled job.
-    Returns session_id for agent jobs, or api_run id for api_test jobs.
+    Returns session_id for agent jobs, api_run id for api_test jobs, or qe_run id for
+    qe_regression jobs.
     """
     job_type = (job.get("job_type") or "agent").lower()
     if job_type == "api_test":
         return await _fire_api_test_job(job)
+    if job_type == "qe_regression":
+        return await _fire_qe_regression_job(job)
     return await _fire_agent_job(job)
 
 

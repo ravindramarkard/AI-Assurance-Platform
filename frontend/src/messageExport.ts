@@ -315,11 +315,11 @@ export type ReportMeta = {
 
 export function buildHtmlDocument(
   content: string,
-  titleOrMeta: string | ReportMeta = 'AgentBrowser report',
+  titleOrMeta: string | ReportMeta = 'Command Agent report',
 ): string {
   const meta: ReportMeta =
     typeof titleOrMeta === 'string' ? { title: titleOrMeta } : titleOrMeta || {}
-  const title = (meta.title || 'AgentBrowser report').trim() || 'AgentBrowser report'
+  const title = (meta.title || 'Command Agent report').trim() || 'Command Agent report'
   const username = (meta.username || '').trim() || 'Unknown'
   const prompt = (meta.prompt || '').trim() || '—'
   const timestamp = (meta.timestamp || new Date().toLocaleString()).trim()
@@ -490,7 +490,7 @@ export function buildHtmlDocument(
     <div class="report-brand">
       ${brandIcon}
       <div>
-        <div class="brand-text">AgentBrowser</div>
+        <div class="brand-text">Command Agent</div>
         <div class="brand-sub">Session report</div>
       </div>
     </div>
@@ -526,7 +526,7 @@ export function buildHtmlDocument(
   </main>
   <footer class="report-footer">
     ${brandIcon.replace('class="ab-icon"', 'class="ab-icon ab-icon-sm"')}
-    AgentBrowser
+    Command Agent
   </footer>
 </body>
 </html>`
@@ -576,30 +576,47 @@ export function downloadTextFile(filename: string, text: string, mime: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1500)
 }
 
+export type ExportPreviewKind = 'html' | 'pdf'
+
+export type ExportPreview = {
+  kind: ExportPreviewKind
+  html: string
+  filename: string
+  title: string
+}
+
+/** Build an in-app export preview (HTML or printable PDF) without downloading yet. */
+export function buildExportPreview(
+  content: string,
+  titleOrMeta: string | ReportMeta,
+  kind: ExportPreviewKind,
+): ExportPreview {
+  const title =
+    typeof titleOrMeta === 'string' ? titleOrMeta : titleOrMeta.title || 'Command Agent report'
+  const base = slugTitle(title)
+  const html = buildHtmlDocument(content, titleOrMeta)
+  return {
+    kind,
+    html,
+    title,
+    filename: kind === 'pdf' ? `${base}.pdf` : `${base}.html`,
+  }
+}
+
+export function downloadHtmlDocument(html: string, filename: string) {
+  const name = filename.endsWith('.html') ? filename : `${filename.replace(/\.pdf$/i, '')}.html`
+  downloadTextFile(name, html, 'text/html;charset=utf-8')
+}
+
 export function downloadHtml(content: string, titleOrMeta: string | ReportMeta) {
   const title =
-    typeof titleOrMeta === 'string' ? titleOrMeta : titleOrMeta.title || 'AgentBrowser report'
+    typeof titleOrMeta === 'string' ? titleOrMeta : titleOrMeta.title || 'Command Agent report'
   const name = `${slugTitle(title)}.html`
   downloadTextFile(name, buildHtmlDocument(content, titleOrMeta), 'text/html;charset=utf-8')
 }
 
-/** Download QA test-case table as Excel-friendly CSV. */
-export function downloadExcel(content: string, titleOrMeta: string | ReportMeta) {
-  const meta: ReportMeta =
-    typeof titleOrMeta === 'string' ? { title: titleOrMeta } : titleOrMeta || {}
-  const title = (meta.title || 'AgentBrowser report').trim() || 'AgentBrowser report'
-  const steps = meta.steps || []
-  const rows = buildAgentQaRows(steps, { startUrl: steps[0]?.url, taskTheme: title })
-  downloadQaExcel(rows, slugTitle(title))
-}
-
-/**
- * Open the system print dialog (user can choose "Save as PDF").
- * Waits for embedded screenshots to load before printing.
- */
-export function printAsPdf(content: string, titleOrMeta: string | ReportMeta): boolean {
-  const html = buildHtmlDocument(content, titleOrMeta)
-
+/** Print a pre-built HTML document (Save as PDF from the system dialog). */
+export function printHtmlDocument(html: string): boolean {
   const iframe = document.createElement('iframe')
   iframe.setAttribute('aria-hidden', 'true')
   iframe.setAttribute('title', 'Print preview')
@@ -619,7 +636,6 @@ export function printAsPdf(content: string, titleOrMeta: string | ReportMeta): b
   const doc = win?.document
   if (!win || !doc) {
     iframe.remove()
-    downloadHtml(content, titleOrMeta)
     return false
   }
 
@@ -637,7 +653,6 @@ export function printAsPdf(content: string, titleOrMeta: string | ReportMeta): b
     doc.close()
   } catch {
     cleanup()
-    downloadHtml(content, titleOrMeta)
     return false
   }
 
@@ -650,7 +665,6 @@ export function printAsPdf(content: string, titleOrMeta: string | ReportMeta): b
       win.print()
     } catch {
       cleanup()
-      downloadHtml(content, titleOrMeta)
       return
     }
     win.addEventListener('afterprint', cleanup, { once: true })
@@ -675,6 +689,29 @@ export function printAsPdf(content: string, titleOrMeta: string | ReportMeta): b
     }
   }
   setTimeout(doPrint, 8_000)
+  return true
+}
+
+/** Download QA test-case table as Excel-friendly CSV. */
+export function downloadExcel(content: string, titleOrMeta: string | ReportMeta) {
+  const meta: ReportMeta =
+    typeof titleOrMeta === 'string' ? { title: titleOrMeta } : titleOrMeta || {}
+  const title = (meta.title || 'Command Agent report').trim() || 'Command Agent report'
+  const steps = meta.steps || []
+  const rows = buildAgentQaRows(steps, { startUrl: steps[0]?.url, taskTheme: title })
+  downloadQaExcel(rows, slugTitle(title))
+}
+
+/**
+ * Open the system print dialog (user can choose "Save as PDF").
+ * Waits for embedded screenshots to load before printing.
+ */
+export function printAsPdf(content: string, titleOrMeta: string | ReportMeta): boolean {
+  const html = buildHtmlDocument(content, titleOrMeta)
+  if (!printHtmlDocument(html)) {
+    downloadHtml(content, titleOrMeta)
+    return false
+  }
   return true
 }
 

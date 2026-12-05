@@ -50,6 +50,20 @@ async def effective_settings() -> dict[str, Any]:
         "max_concurrent_agents": settings.max_concurrent_agents,
         "ui_theme": settings.ui_theme,
         "ui_locale": settings.ui_locale,
+        "ui_font": "inter",
+        "ui_font_size": "md",
+        "ui_console_agentbrowser": True,
+        "ui_console_a2a": True,
+        "ui_console_redteam": True,
+        "ui_console_apitest": True,
+        "ui_sidebar_collapsed": False,
+        "ui_sidebar_width": 288,
+        "ui_right_panel_hidden": False,
+        "ui_right_panel_width": 380,
+        "api_test_selected_project_id": "",
+        "agent_browser_selected_project_id": "",
+        "a2a_selected_project_id": "",
+        "redteam_selected_project_id": "",
         "atlassian_deployment": settings.atlassian_deployment,
         "jira_auth_type": settings.jira_auth_type,
         "jira_base_url": settings.jira_base_url,
@@ -70,8 +84,19 @@ async def effective_settings() -> dict[str, Any]:
         "keycloak_password": settings.keycloak_password,
         "keycloak_redirect_uri": settings.keycloak_redirect_uri,
     }
+    _bool_keys = {
+        "headless",
+        "keycloak_enabled",
+        "screenshot_archive_user_set",
+        "ui_console_agentbrowser",
+        "ui_console_a2a",
+        "ui_console_redteam",
+        "ui_console_apitest",
+        "ui_sidebar_collapsed",
+        "ui_right_panel_hidden",
+    }
     for k, v in stored.items():
-        if k in ("headless", "keycloak_enabled", "screenshot_archive_user_set"):
+        if k in _bool_keys:
             out[k] = v.lower() in ("1", "true", "yes")
         elif k == "llm_vision_probe_ok":
             out[k] = v.lower() in ("1", "true", "yes")
@@ -82,6 +107,11 @@ async def effective_settings() -> dict[str, Any]:
         elif k == "max_concurrent_agents":
             try:
                 out[k] = max(1, min(int(v), 8))
+            except (TypeError, ValueError):
+                pass
+        elif k in ("ui_sidebar_width", "ui_right_panel_width"):
+            try:
+                out[k] = max(160, min(int(v), 1200))
             except (TypeError, ValueError):
                 pass
         else:
@@ -182,6 +212,20 @@ async def public_settings() -> dict[str, Any]:
             else (s.get("ui_theme") or "dark")
         ),
         "ui_locale": s.get("ui_locale") or "en",
+        "ui_font": s.get("ui_font") or "inter",
+        "ui_font_size": s.get("ui_font_size") or "md",
+        "ui_console_agentbrowser": bool(s.get("ui_console_agentbrowser", True)),
+        "ui_console_a2a": bool(s.get("ui_console_a2a", True)),
+        "ui_console_redteam": bool(s.get("ui_console_redteam", True)),
+        "ui_console_apitest": bool(s.get("ui_console_apitest", True)),
+        "ui_sidebar_collapsed": bool(s.get("ui_sidebar_collapsed", False)),
+        "ui_sidebar_width": int(s.get("ui_sidebar_width") or 288),
+        "ui_right_panel_hidden": bool(s.get("ui_right_panel_hidden", False)),
+        "ui_right_panel_width": int(s.get("ui_right_panel_width") or 380),
+        "api_test_selected_project_id": s.get("api_test_selected_project_id") or "",
+        "agent_browser_selected_project_id": s.get("agent_browser_selected_project_id") or "",
+        "a2a_selected_project_id": s.get("a2a_selected_project_id") or "",
+        "redteam_selected_project_id": s.get("redteam_selected_project_id") or "",
         "atlassian_deployment": s.get("atlassian_deployment") or "server",
         "jira_auth_type": (
             "pat" if (s.get("jira_auth_type") or "").strip().lower() == "pat" else "password"

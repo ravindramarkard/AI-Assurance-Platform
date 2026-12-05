@@ -1,4 +1,4 @@
-/** AgentBrowser QA report table helpers (HTML/PDF export). */
+/** Command Agent QA report table helpers (HTML/PDF export). */
 
 export const QA_TABLE_HEADERS = [
   'TC ID',

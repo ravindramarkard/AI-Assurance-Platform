@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { api, type AppSettings, type Event, type Message, type Session } from './api'
+import {
+  api,
+  type AgentProject,
+  type AppSettings,
+  type Event,
+  type Message,
+  type Session,
+} from './api'
 import { looksLikeGeneralChat } from './chatGate'
+import type { ExportPreview } from './messageExport'
+import {
+  downloadHtmlDocument,
+  printHtmlDocument,
+} from './messageExport'
 import {
   THEME_OPTIONS,
   THEME_SWATCHES,
@@ -21,6 +33,7 @@ import AgentSessionsPage from './components/AgentSessionsPage'
 import A2AConsolePage from './components/A2AConsolePage'
 import RedTeamConsolePage from './components/RedTeamConsolePage'
 import ApiTestConsolePage from './components/ApiTestConsolePage'
+import QEAgentConsolePage from './components/QEAgentConsolePage'
 
 const RIGHT_PANEL_MIN = 320
 const RIGHT_PANEL_DEFAULT = 560
@@ -37,17 +50,53 @@ function clampSidebarWidth(w: number): number {
   return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(w)))
 }
 
-type View = 'agentbrowser' | 'a2a' | 'redteam' | 'apitest' | 'settings'
+function isAdminPath(pathname = window.location.pathname): boolean {
+  return pathname === '/admin' || pathname.startsWith('/admin/')
+}
+
+type View = 'agentbrowser' | 'a2a' | 'redteam' | 'apitest' | 'qeagent'
 type AgentsPane = 'create' | 'list'
 
+function firstAvailableView(consoles: {
+  agentbrowser: boolean
+  a2a: boolean
+  redteam: boolean
+  apitest: boolean
+  qeagent: boolean
+}): View {
+  if (consoles.agentbrowser) return 'agentbrowser'
+  if (consoles.a2a) return 'a2a'
+  if (consoles.redteam) return 'redteam'
+  if (consoles.apitest) return 'apitest'
+  if (consoles.qeagent) return 'qeagent'
+  return 'agentbrowser'
+}
+
 export default function App() {
-  const { t, theme, setTheme, locale, setLocale, resolvedTheme, consoles } = usePreferences()
+  const {
+    t,
+    theme,
+    setTheme,
+    locale,
+    setLocale,
+    resolvedTheme,
+    consoles,
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    sidebarWidth,
+    setSidebarWidth,
+    rightPanelHidden,
+    setRightPanelHidden,
+    rightPanelWidth,
+    setRightPanelWidth,
+  } = usePreferences()
   const [sessions, setSessions] = useState<Session[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
   const [events, setEvents] = useState<Event[]>([])
   const [session, setSession] = useState<Session | null>(null)
   const [view, setView] = useState<View>('agentbrowser')
+  const [adminRoute, setAdminRoute] = useState(() => isAdminPath())
   const [agentBrowserTab, setAgentBrowserTab] = useState<AgentBrowserTab>('agents')
   const [agentsPane, setAgentsPane] = useState<AgentsPane>('create')
   const [wsConnected, setWsConnected] = useState(false)
@@ -56,121 +105,89 @@ export default function App() {
   /** null = probing, true = reachable, false = not configured/connected */
   const [llmReady, setLlmReady] = useState<boolean | null>(null)
   const [openFilePath, setOpenFilePath] = useState<string | null>(null)
-  const [rightTab, setRightTab] = useState<'browser' | 'files' | 'logs'>('browser')
+  const [exportPreview, setExportPreview] = useState<ExportPreview | null>(null)
+  const [rightTab, setRightTab] = useState<'browser' | 'files' | 'logs' | 'export'>('browser')
   const [scheduledCount, setScheduledCount] = useState(0)
+  const [agentProjects, setAgentProjects] = useState<AgentProject[]>([])
+  const [agentProjectId, setAgentProjectId] = useState('')
   const [liveShotB64, setLiveShotB64] = useState<string | null>(null)
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem('aip_sidebar_collapsed') === '1'
-    } catch {
-      return false
-    }
-  })
   const [sidebarPeek, setSidebarPeek] = useState(false)
+
+  const persistAgentProject = useCallback((id: string) => {
+    void api.updateSettings({ agent_browser_selected_project_id: id }).catch(() => {})
+  }, [])
 
   const toggleSidebar = useCallback(() => {
     setSidebarPeek(false)
-    setSidebarCollapsed((v) => {
-      const next = !v
-      try {
-        localStorage.setItem('aip_sidebar_collapsed', next ? '1' : '0')
-      } catch {
-        /* ignore */
-      }
-      return next
-    })
-  }, [])
+    setSidebarCollapsed(!sidebarCollapsed)
+  }, [sidebarCollapsed, setSidebarCollapsed])
 
   const hideSidebar = useCallback(() => {
     setSidebarPeek(false)
     setSidebarCollapsed(true)
-    try {
-      localStorage.setItem('aip_sidebar_collapsed', '1')
-    } catch {
-      /* ignore */
-    }
-  }, [])
+  }, [setSidebarCollapsed])
 
-  const [sidebarWidth, setSidebarWidth] = useState(() => {
-    try {
-      const raw = Number(localStorage.getItem('aip_sidebar_width'))
-      if (Number.isFinite(raw) && raw >= SIDEBAR_MIN) return clampSidebarWidth(raw)
-    } catch {
-      /* ignore */
-    }
-    return SIDEBAR_DEFAULT
-  })
+  const persistSidebarWidth = useCallback(
+    (w: number) => {
+      setSidebarWidth(clampSidebarWidth(w), { persist: true })
+    },
+    [setSidebarWidth],
+  )
 
-  const persistSidebarWidth = useCallback((w: number) => {
-    try {
-      localStorage.setItem('aip_sidebar_width', String(w))
-    } catch {
-      /* ignore */
-    }
-  }, [])
+  const onSidebarResize = useCallback(
+    (delta: number) => {
+      setSidebarWidth(clampSidebarWidth(sidebarWidth + delta), { persist: false })
+    },
+    [sidebarWidth, setSidebarWidth],
+  )
 
-  const onSidebarResize = useCallback((delta: number) => {
-    setSidebarWidth((w) => clampSidebarWidth(w + delta))
-  }, [])
+  const persistRightPanelWidth = useCallback(
+    (w: number) => {
+      setRightPanelWidth(clampRightPanelWidth(w), { persist: true })
+    },
+    [setRightPanelWidth],
+  )
 
-  const [rightPanelHidden, setRightPanelHidden] = useState(() => {
-    try {
-      return localStorage.getItem('aip_right_panel_hidden') === '1'
-    } catch {
-      return false
-    }
-  })
-
-  const [rightPanelWidth, setRightPanelWidth] = useState(() => {
-    try {
-      const raw = Number(localStorage.getItem('aip_right_panel_width'))
-      if (Number.isFinite(raw) && raw >= RIGHT_PANEL_MIN) return raw
-    } catch {
-      /* ignore */
-    }
-    return RIGHT_PANEL_DEFAULT
-  })
-
-  const persistRightPanelWidth = useCallback((w: number) => {
-    try {
-      localStorage.setItem('aip_right_panel_width', String(w))
-    } catch {
-      /* ignore */
-    }
-  }, [])
-
-  const onRightPanelResize = useCallback((delta: number) => {
-    setRightPanelWidth((w) => clampRightPanelWidth(w + delta))
-  }, [])
+  const onRightPanelResize = useCallback(
+    (delta: number) => {
+      setRightPanelWidth(clampRightPanelWidth(rightPanelWidth + delta), { persist: false })
+    },
+    [rightPanelWidth, setRightPanelWidth],
+  )
 
   const toggleRightPanel = useCallback(() => {
-    setRightPanelHidden((v) => {
-      const next = !v
-      try {
-        localStorage.setItem('aip_right_panel_hidden', next ? '1' : '0')
-      } catch {
-        /* ignore */
-      }
-      return next
-    })
-  }, [])
+    setRightPanelHidden(!rightPanelHidden)
+  }, [rightPanelHidden, setRightPanelHidden])
 
   const refreshSessions = useCallback(async () => {
     try {
-      const list = await api.listSessions()
+      const list = await api.listSessions(agentProjectId || undefined)
       setSessions(list)
       setApiOk(true)
     } catch {
       setApiOk(false)
     }
-  }, [])
+  }, [agentProjectId])
 
   const refreshScheduledCount = useCallback(async () => {
     try {
-      const jobs = await api.listScheduledJobs()
+      const jobs = agentProjectId
+        ? await api.listScheduledJobs(agentProjectId, 'agent')
+        : await api.listScheduledJobs(undefined, 'agent')
       setScheduledCount(jobs.length)
     } catch {
       /* ignore */
+    }
+  }, [agentProjectId])
+
+  const refreshAgentProjects = useCallback(async () => {
+    try {
+      const list = await api.listAgentProjects()
+      setAgentProjects(list)
+      return list
+    } catch {
+      setAgentProjects([])
+      return [] as AgentProject[]
     }
   }, [])
 
@@ -190,11 +207,11 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    refreshSessions()
-    refreshScheduledCount()
-    api
-      .getSettings()
-      .then((s) => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const [s, projects] = await Promise.all([api.getSettings(), refreshAgentProjects()])
+        if (cancelled) return
         setSettings(s)
         if (isThemeMode(s.ui_theme)) {
           setTheme(s.ui_theme)
@@ -203,26 +220,57 @@ export default function App() {
           setLocale(s.ui_locale)
         }
         void probeLlm(s)
-      })
-      .catch(() => {
-        setLlmReady(false)
-      })
-    const timer = window.setInterval(() => {
-      refreshSessions()
-      refreshScheduledCount()
-    }, 5000)
-    return () => window.clearInterval(timer)
-  }, [refreshSessions, refreshScheduledCount, setTheme, setLocale, probeLlm])
+        if (!agentProjectId && projects.length) {
+          const saved = (s.agent_browser_selected_project_id || '').trim()
+          const pick =
+            (saved && projects.find((p) => p.id === saved)?.id) ||
+            projects.find((p) => p.name.toLowerCase() === 'default')?.id ||
+            projects[0].id
+          setAgentProjectId(pick)
+          persistAgentProject(pick)
+        }
+      } catch {
+        if (!cancelled) setLlmReady(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- initial bootstrap only
+  }, [refreshAgentProjects, persistAgentProject, setTheme, setLocale, probeLlm])
 
   useEffect(() => {
-    if (view === 'agentbrowser' && !consoles.agentbrowser) setView('settings')
-    else if (view === 'a2a' && !consoles.a2a) {
-      setView(consoles.agentbrowser ? 'agentbrowser' : 'settings')
-    } else if (view === 'redteam' && !consoles.redteam) {
-      setView(consoles.agentbrowser ? 'agentbrowser' : 'settings')
-    } else if (view === 'apitest' && !consoles.apitest) {
-      setView(consoles.agentbrowser ? 'agentbrowser' : 'settings')
+    if (!agentProjectId) return
+    void refreshSessions()
+    void refreshScheduledCount()
+    const timer = window.setInterval(() => {
+      void refreshSessions()
+      void refreshScheduledCount()
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [agentProjectId, refreshSessions, refreshScheduledCount])
+
+  useEffect(() => {
+    const onPop = () => setAdminRoute(isAdminPath())
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+
+  const leaveAdmin = useCallback(() => {
+    const next = firstAvailableView(consoles)
+    setView(next)
+    setAdminRoute(false)
+    if (isAdminPath()) {
+      window.history.pushState({}, '', '/')
     }
+  }, [consoles])
+
+  useEffect(() => {
+    if (view === 'agentbrowser' && !consoles.agentbrowser) setView(firstAvailableView(consoles))
+    else if (view === 'a2a' && !consoles.a2a) setView(firstAvailableView(consoles))
+    else if (view === 'redteam' && !consoles.redteam) setView(firstAvailableView(consoles))
+    else if (view === 'apitest' && !consoles.apitest) setView(firstAvailableView(consoles))
+    else if (view === 'qeagent' && !consoles.qeagent) setView(firstAvailableView(consoles))
   }, [view, consoles])
 
   const goHome = useCallback(() => {
@@ -231,10 +279,25 @@ export default function App() {
     setMessages([])
     setEvents([])
     setOpenFilePath(null)
+    setExportPreview(null)
     setRightTab('browser')
     setView('agentbrowser')
     setAgentBrowserTab('agents')
     setAgentsPane('create')
+  }, [])
+
+  /** Leave the open session and show Agent Sessions history. */
+  const goSessionsList = useCallback(() => {
+    setActiveId(null)
+    setSession(null)
+    setMessages([])
+    setEvents([])
+    setOpenFilePath(null)
+    setExportPreview(null)
+    setRightTab('browser')
+    setView('agentbrowser')
+    setAgentBrowserTab('agents')
+    setAgentsPane('list')
   }, [])
 
   const loadSession = useCallback(async (id: string) => {
@@ -242,6 +305,7 @@ export default function App() {
     setView('agentbrowser')
     setAgentBrowserTab('agents')
     setOpenFilePath(null)
+    setExportPreview(null)
     setRightTab('browser')
     const [s, msgs, evs] = await Promise.all([
       api.getSession(id),
@@ -286,13 +350,26 @@ export default function App() {
         if (ev.type === 'message' && ev.payload) {
           const role = String(ev.payload.role || 'assistant')
           const content = String(ev.payload.content || '')
+          const msgId = ev.payload.id != null ? String(ev.payload.id) : null
           setMessages((prev) => {
-            // Skip backlog / optimistic duplicates (same role+content already in state).
-            if (prev.some((m) => m.role === role && m.content === content)) return prev
+            // Backend replay of a message we already have by its real id.
+            if (msgId && prev.some((m) => m.id === msgId)) return prev
+            // Optimistic duplicate: the message we just appended locally (e.g. the
+            // user's own send, or an identical assistant reply appended a moment ago).
+            // Only compare against the *last* entry — comparing against the whole
+            // history previously caused repeated assistant replies (e.g. the same
+            // generic fallback text) to be silently dropped after a few turns.
+            const last = prev[prev.length - 1]
+            if (last && last.role === role && last.content === content) {
+              if (msgId && last.id !== msgId) {
+                return [...prev.slice(0, -1), { ...last, id: msgId }]
+              }
+              return prev
+            }
             return [
               ...prev,
               {
-                id: crypto.randomUUID(),
+                id: msgId || crypto.randomUUID(),
                 session_id: sessionId,
                 role,
                 content,
@@ -382,7 +459,10 @@ export default function App() {
     if (llmReady !== true) {
       throw new Error(t('modelNotConnected'))
     }
-    const s = await api.createSession(task, model, files, runtimeUrl)
+    if (!agentProjectId) {
+      throw new Error(t('abSelectProjectFirst'))
+    }
+    const s = await api.createSession(task, model, files, runtimeUrl, undefined, agentProjectId)
     await refreshSessions()
     await loadSession(s.id)
     if (files && files.length > 0) {
@@ -392,6 +472,51 @@ export default function App() {
       setRightTab('logs')
     }
   }
+
+  const selectAgentProject = (id: string) => {
+    if (id === agentProjectId) return
+    setAgentProjectId(id)
+    persistAgentProject(id)
+    setActiveId(null)
+    setSession(null)
+    setMessages([])
+    setEvents([])
+    setAgentsPane('list')
+  }
+
+  const createAgentProject = async () => {
+    try {
+      const p = await api.createAgentProject({ name: 'Browser project' })
+      await refreshAgentProjects()
+      selectAgentProject(p.id)
+      setAgentBrowserTab('configuration')
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : 'Create project failed')
+    }
+  }
+
+  const deleteAgentProject = async () => {
+    if (!agentProjectId) return
+    const name = agentProjects.find((p) => p.id === agentProjectId)?.name || 'this project'
+    if (!window.confirm(t('abDeleteProjectConfirm').replace('{name}', name))) return
+    try {
+      await api.deleteAgentProject(agentProjectId)
+      const list = await refreshAgentProjects()
+      const next =
+        list.find((p) => p.name.toLowerCase() === 'default')?.id || list[0]?.id || ''
+      setAgentProjectId(next)
+      if (next) persistAgentProject(next)
+      setActiveId(null)
+      setSession(null)
+      setMessages([])
+      setEvents([])
+      setAgentsPane('list')
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : 'Delete project failed')
+    }
+  }
+
+  const agentProject = agentProjects.find((p) => p.id === agentProjectId) || null
 
   const onSend = async (content: string) => {
     if (!activeId) return
@@ -461,9 +586,18 @@ export default function App() {
           void onDeleteSession(activeId)
         }}
         onOpenFile={(path) => {
+          setExportPreview(null)
           setOpenFilePath(path)
           setRightTab('files')
+          setRightPanelHidden(false)
         }}
+        onPreviewExport={(preview) => {
+          setOpenFilePath(null)
+          setExportPreview(preview)
+          setRightTab('export')
+          setRightPanelHidden(false)
+        }}
+        onBackToSessions={goSessionsList}
         onScheduled={() => {
           void refreshScheduledCount()
         }}
@@ -472,17 +606,14 @@ export default function App() {
           setAgentBrowserTab('scheduled')
         }}
       />
-      {showBrowserPanel && !rightPanelHidden ? (
+      {(showBrowserPanel || !!exportPreview) && !rightPanelHidden ? (
         <>
           <PanelResizeHandle
             edge="start"
             label="Resize snaps panel"
             onResize={onRightPanelResize}
             onResizeEnd={() => {
-              setRightPanelWidth((w) => {
-                persistRightPanelWidth(w)
-                return w
-              })
+              persistRightPanelWidth(rightPanelWidth)
             }}
           />
           <RightPanel
@@ -494,11 +625,32 @@ export default function App() {
             tab={rightTab}
             onTabChange={setRightTab}
             focusFile={openFilePath}
+            exportPreview={exportPreview}
+            onClearExportPreview={() => {
+              setExportPreview(null)
+              setRightTab('browser')
+            }}
+            onDownloadExport={() => {
+              if (!exportPreview) return
+              if (exportPreview.kind === 'html') {
+                downloadHtmlDocument(exportPreview.html, exportPreview.filename)
+                return
+              }
+              if (!printHtmlDocument(exportPreview.html)) {
+                downloadHtmlDocument(
+                  exportPreview.html,
+                  exportPreview.filename.replace(/\.pdf$/i, '.html'),
+                )
+                window.alert(
+                  'Could not open the print dialog. An HTML file was downloaded instead — open it and use Print → Save as PDF.',
+                )
+              }
+            }}
             onHide={toggleRightPanel}
             width={rightPanelWidth}
           />
         </>
-      ) : showBrowserPanel && rightPanelHidden ? (
+      ) : (showBrowserPanel || !!exportPreview) && rightPanelHidden ? (
         <div className="w-11 border-l border-line bg-ink-900 flex flex-col items-center py-2 flex-shrink-0">
           <button
             type="button"
@@ -514,12 +666,49 @@ export default function App() {
     </>
   ) : showCreate ? (
     <AgentPage
-      settings={settings}
+      settings={
+        settings && agentProject
+          ? {
+              ...settings,
+              application_url: agentProject.config.application_url || '',
+            }
+          : settings
+      }
       llmReady={llmReady}
       onCreate={onCreate}
-      onOpenSettings={() => setView('settings')}
     />
   ) : null
+
+  if (adminRoute) {
+    return (
+      <div className="bg-ink-950 text-slate-200 h-screen overflow-hidden flex flex-col">
+        <header className="h-12 bg-ink-900 border-b border-line flex items-center px-4 justify-between text-[13px] flex-shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-7 h-7 rounded-lg accent-fill font-bold text-xs flex items-center justify-center flex-shrink-0">
+              AI
+            </div>
+            <span className="font-semibold text-[14px] text-slate-100 truncate">{t('adminTitle')}</span>
+          </div>
+          <button
+            type="button"
+            onClick={leaveAdmin}
+            className="text-[12px] text-slate-400 hover:text-bu-300 px-2.5 py-1.5 rounded-md border border-line hover:border-bu-500/40"
+          >
+            {t('adminBackToApp')}
+          </button>
+        </header>
+        <div className="flex flex-1 min-h-0">
+          <SettingsPanel
+            settings={settings}
+            onSaved={(s) => {
+              setSettings(s)
+              void probeLlm(s)
+            }}
+          />
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="bg-ink-950 text-slate-200 h-screen overflow-hidden flex flex-col">
@@ -546,7 +735,14 @@ export default function App() {
           {activeId && showWorkspace ? (
             <>
               <span className="text-slate-600">/</span>
-              <span className="text-slate-400">session</span>
+              <button
+                type="button"
+                onClick={goSessionsList}
+                className="text-slate-400 hover:text-bu-300 underline underline-offset-2 decoration-slate-600 hover:decoration-bu-400 cursor-pointer px-1 py-0.5 rounded"
+                title="Back to Agent Sessions"
+              >
+                session
+              </button>
               <span className="mono text-xs text-slate-300">{activeId.slice(0, 8)}…</span>
             </>
           ) : null}
@@ -607,11 +803,7 @@ export default function App() {
         <Sidebar
           view={view}
           onView={(v: SidebarView) => {
-            if (v === 'agentbrowser') {
-              setView('agentbrowser')
-            } else {
-              setView(v)
-            }
+            setView(v)
             hideSidebar()
           }}
           collapsed={sidebarCollapsed}
@@ -625,44 +817,41 @@ export default function App() {
             label="Resize sidebar"
             onResize={onSidebarResize}
             onResizeEnd={() => {
-              setSidebarWidth((w) => {
-                persistSidebarWidth(w)
-                return w
-              })
+              persistSidebarWidth(sidebarWidth)
             }}
           />
         )}
 
-        {view === 'settings' ? (
-          <SettingsPanel
-            settings={settings}
-            onSaved={(s) => {
-              setSettings(s)
-              void probeLlm(s)
-            }}
-          />
-        ) : view === 'a2a' ? (
+        {view === 'a2a' ? (
           <A2AConsolePage
-            sessions={sessions}
             onOpenSession={(id) => {
               void loadSession(id)
             }}
+            linkedProjectId={agentProject?.config.linked_a2a_project_id}
           />
         ) : view === 'redteam' ? (
           <RedTeamConsolePage
-            sessions={sessions}
             onOpenSession={(id) => {
               void loadSession(id)
             }}
+            linkedProjectId={agentProject?.config.linked_redteam_project_id}
           />
         ) : view === 'apitest' ? (
-          <ApiTestConsolePage sessions={sessions} />
+          <ApiTestConsolePage
+            sessions={sessions}
+            linkedProjectId={agentProject?.config.linked_api_project_id}
+          />
+        ) : view === 'qeagent' ? (
+          <QEAgentConsolePage />
         ) : (
           <AgentBrowserPage
             tab={agentBrowserTab}
             onTabChange={(tab) => {
               setAgentBrowserTab(tab)
-              if (tab === 'agents' && !activeId) setAgentsPane('list')
+              if (tab === 'agents') {
+                if (activeId) goSessionsList()
+                else setAgentsPane('list')
+              }
             }}
             scheduledCount={scheduledCount}
             sessions={sessions}
@@ -676,6 +865,19 @@ export default function App() {
             }}
             onOpenSession={(id) => {
               void loadSession(id)
+            }}
+            projects={agentProjects}
+            projectId={agentProjectId}
+            project={agentProject}
+            onProjectChange={selectAgentProject}
+            onCreateProject={() => {
+              void createAgentProject()
+            }}
+            onDeleteProject={() => {
+              void deleteAgentProject()
+            }}
+            onProjectUpdated={(p) => {
+              setAgentProjects((prev) => prev.map((x) => (x.id === p.id ? p : x)))
             }}
           />
         )}

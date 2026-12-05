@@ -236,7 +236,7 @@ async def create_jira_issue(
     project_key = (project_key or "").strip().upper()
     if not project_key:
         raise ValueError("Jira project key is required")
-    summary = (summary or "").strip()[:255] or "Issue from AgentBrowser"
+    summary = (summary or "").strip()[:255] or "Issue from Command Agent"
     description = (description or "").strip() or summary
 
     # Cloud API v3 wants ADF; Server/DC API v2 wants a plain string (wiki markup OK).
@@ -509,7 +509,7 @@ async def create_confluence_page(
     space_key = (space_key or "").strip()
     if not space_key:
         raise ValueError("Confluence space key is required")
-    title = (title or "").strip()[:255] or "Notes from AgentBrowser"
+    title = (title or "").strip()[:255] or "Notes from Command Agent"
     html = body_storage.strip() or f"<p>{title}</p>"
 
     payload = {

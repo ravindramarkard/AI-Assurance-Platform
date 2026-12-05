@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 
-from .. import db
+from .. import blob_store, db
 from ..api_test import service
 from ..api_test.auth import public_security
 from ..models import (
@@ -531,20 +531,48 @@ async def get_run_report(run_id: str):
 
 @router.get("/runs/{run_id}/report/view")
 async def view_run_report(run_id: str):
-    """Serve the self-contained Allure-style HTML report inline in the browser."""
+    """Serve the self-contained Allure-style HTML report inline (from Postgres)."""
     try:
         meta = await service.get_run_report(run_id)
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
+    logical = meta.get("report_html_path") or "allure-report/index.html"
+    row = await blob_store.get_api_run_blob(run_id, logical)
+    if not row and isinstance(logical, str) and not logical.endswith(".html"):
+        # Older absolute disk path stored in summary — try canonical logical path
+        row = await blob_store.get_api_run_blob(run_id, "allure-report/index.html")
+    if row:
+        return Response(
+            content=row["content"],
+            media_type="text/html; charset=utf-8",
+            headers={
+                "Content-Disposition": f'inline; filename="allure-report-{run_id}.html"',
+                "Cache-Control": "no-store",
+            },
+        )
+    # Fallback: legacy on-disk report
     html_path = meta.get("report_html")
     if not html_path:
         raise HTTPException(404, "Report not generated yet")
     path = Path(html_path)
     if not path.is_file():
-        raise HTTPException(404, "Report file missing on disk")
-    # Inline — never force a download; the UI embeds / opens this for on-screen viewing
-    return FileResponse(
-        path,
+        raise HTTPException(404, "Report file missing")
+    data = path.read_bytes()
+    # Backfill into Postgres for next time
+    run = await db.get_api_run(run_id)
+    if run:
+        try:
+            await blob_store.put_api_run_blob(
+                str(run["project_id"]),
+                run_id,
+                "allure-report/index.html",
+                data,
+                "text/html; charset=utf-8",
+            )
+        except Exception:
+            pass
+    return Response(
+        content=data,
         media_type="text/html; charset=utf-8",
         headers={
             "Content-Disposition": f'inline; filename="allure-report-{run_id}.html"',

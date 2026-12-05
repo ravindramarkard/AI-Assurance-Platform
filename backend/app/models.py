@@ -11,6 +11,7 @@ class CreateSessionRequest(BaseModel):
     llm_provider: Literal["local", "openai", "anthropic"] | None = None
     # Per-run override of Settings → Application URL
     runtime_url: str | None = None
+    project_id: str | None = None
 
 
 class MessageRequest(BaseModel):
@@ -62,6 +63,22 @@ class SettingsUpdate(BaseModel):
     | None
     ) = None
     ui_locale: Literal["en", "ar", "hi"] | None = None
+    ui_font: Literal["inter", "system", "source", "plex", "serif", "mono"] | None = None
+    ui_font_size: Literal["sm", "md", "lg", "xl"] | None = None
+    ui_console_agentbrowser: bool | None = None
+    ui_console_a2a: bool | None = None
+    ui_console_redteam: bool | None = None
+    ui_console_apitest: bool | None = None
+    ui_console_qeagent: bool | None = None
+    ui_sidebar_collapsed: bool | None = None
+    ui_sidebar_width: int | None = Field(default=None, ge=160, le=1200)
+    ui_right_panel_hidden: bool | None = None
+    ui_right_panel_width: int | None = Field(default=None, ge=160, le=1200)
+    api_test_selected_project_id: str | None = None
+    agent_browser_selected_project_id: str | None = None
+    a2a_selected_project_id: str | None = None
+    redteam_selected_project_id: str | None = None
+    qe_selected_project_id: str | None = None
     # Atlassian — server/Data Center (default) or cloud
     atlassian_deployment: Literal["server", "cloud"] | None = None
     jira_auth_type: Literal["password", "pat"] | None = None
@@ -104,6 +121,7 @@ class JiraIssueRequest(BaseModel):
     project_key: str | None = None
     labels: list[str] | None = None
     session_id: str | None = None
+    agent_project_id: str | None = None
 
 
 class ConfluencePageRequest(BaseModel):
@@ -111,10 +129,21 @@ class ConfluencePageRequest(BaseModel):
     body_html: str = ""
     space_key: str | None = None
     session_id: str | None = None
+    agent_project_id: str | None = None
 
 
 class IntegrationTestRequest(BaseModel):
-    service: Literal["jira", "confluence", "keycloak"] = "jira"
+    service: Literal["jira", "confluence", "keycloak", "gitlab"] = "jira"
+    project_id: str | None = None
+
+
+class GitLabIssueRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    description: str = ""
+    project_id: str | None = None
+    gitlab_project_id: str | None = None
+    session_id: str | None = None
+    agent_project_id: str | None = None
 
 
 class SessionOut(BaseModel):
@@ -171,9 +200,10 @@ class CreateScheduledJobRequest(BaseModel):
     max_steps: int = Field(default=100, ge=1, le=500)
     start_url: str | None = None
     system_prompt: str | None = None
-    job_type: Literal["agent", "api_test"] = "agent"
+    job_type: Literal["agent", "api_test", "qe_regression"] = "agent"
     payload: dict[str, Any] | None = None
     enabled: bool = True
+    project_id: str | None = None
 
 
 class UpdateScheduledJobRequest(BaseModel):
@@ -186,8 +216,56 @@ class UpdateScheduledJobRequest(BaseModel):
     start_url: str | None = None
     system_prompt: str | None = None
     enabled: bool | None = None
-    job_type: Literal["agent", "api_test"] | None = None
+    job_type: Literal["agent", "api_test", "qe_regression"] | None = None
     payload: dict[str, Any] | None = None
+    project_id: str | None = None
+
+
+class AgentProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    config: dict[str, Any] | None = None
+
+
+class AgentProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    config: dict[str, Any] | None = None
+
+
+class A2AProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    config: dict[str, Any] | None = None
+
+
+class A2AProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    config: dict[str, Any] | None = None
+
+
+class A2ARunCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    status: str = "completed"
+    verdict: str | None = None
+    step_count: int = 0
+    session_id: str | None = None
+
+
+class RedTeamProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    config: dict[str, Any] | None = None
+
+
+class RedTeamProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    config: dict[str, Any] | None = None
+
+
+class RedTeamAttemptCreate(BaseModel):
+    attack: str = Field(min_length=1, max_length=200)
+    category: str = "prompt_injection"
+    severity: str = "medium"
+    result: Literal["bypassed", "blocked"] = "blocked"
+    session_id: str | None = None
+    turns: int = 0
 
 
 class ScheduledJobOut(BaseModel):
@@ -315,6 +393,61 @@ class ApiRequestEdit(BaseModel):
     query: dict[str, Any] | None = None
     body: Any = None
     update_mock: bool = True
+
+
+class QeProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    config: dict[str, Any] | None = None
+
+
+class QeProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    config: dict[str, Any] | None = None
+
+
+class QeRunRequest(BaseModel):
+    reuse_only: bool | None = None
+    generate: bool | None = None
+    review_url: str | None = None
+    post_comment: bool | None = None
+    headed: bool | None = None
+
+
+class QeBulkMrRequest(BaseModel):
+    """Start analyze or run for several merge/pull request refs at once."""
+
+    mr_refs: list[str] = Field(min_length=1, max_length=20)
+    reuse_only: bool | None = None
+    generate: bool | None = None
+    review_url: str | None = None
+    post_comment: bool | None = None
+    headed: bool | None = None
+
+
+class QeCommentRequest(BaseModel):
+    text: str | None = None
+
+
+class QeIntegrationTestRequest(BaseModel):
+    """Test TestRail / Jira / Confluence credentials stored on a QE project."""
+
+    service: str = Field(pattern="^(testrail|jira|confluence)$")
+
+
+class QeProjectScheduleUpdate(BaseModel):
+    enabled: bool = True
+    schedule: SchedulePreset = "every_day"
+    mr_ref: str | None = None
+    # off | latest | all_open | after_merge — automatic target when the schedule fires
+    auto_run_mode: str | None = None
+
+
+class QeFullSuiteRunRequest(BaseModel):
+    """Post-merge full regression: build library cases then execute all of them."""
+
+    mr_ref: str | None = None
+    review_url: str | None = None  # overrides post_merge_url for this run
+    headed: bool | None = None
 
 
 class ApiSingleStepRunRequest(BaseModel):

@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>AI Assurance Platform — Project Presentation</title>
+  <style>
+    @page { size: A4; margin: 0; }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+      color: #1a2332;
+      line-height: 1.45;
+      background: #fff;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    .page {
+      width: 210mm;
+      height: 297mm;
+      padding: 16mm 18mm 12mm;
+      page-break-after: always;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .page-inner {
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .page:last-child { page-break-after: auto; }
+
+    .cover {
+      background: linear-gradient(145deg, #0f2744 0%, #163a63 45%, #1e4d82 100%);
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 22mm 20mm;
+    }
+
+    .cover-badge {
+      display: inline-block;
+      background: rgba(255,255,255,0.12);
+      border: 1px solid rgba(255,255,255,0.25);
+      border-radius: 999px;
+      padding: 5px 14px;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 20px;
+      width: fit-content;
+    }
+
+    .cover h1 { font-size: 38px; font-weight: 700; line-height: 1.15; margin-bottom: 16px; }
+
+    .cover-tagline {
+      font-size: 17px;
+      font-weight: 500;
+      font-style: italic;
+      color: rgba(255, 255, 255, 0.92);
+      max-width: 88%;
+      line-height: 1.4;
+      margin-bottom: 14px;
+      letter-spacing: 0.01em;
+    }
+
+    .cover .subtitle { display: none; }
+
+    .pill-row { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 24px; }
+    .pill {
+      background: rgba(255,255,255,0.15);
+      border: 1px solid rgba(255,255,255,0.3);
+      color: #fff;
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 10px;
+      font-weight: 600;
+    }
+
+    .cover-meta {
+      margin-top: auto;
+      border-top: 1px solid rgba(255,255,255,0.2);
+      padding-top: 14px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      font-size: 12px;
+      color: rgba(255,255,255,0.75);
+    }
+    .cover-meta strong { display: block; color: #fff; font-size: 13px; margin-bottom: 2px; }
+
+    .cover-summary {
+      background: rgba(255,255,255,0.08);
+      border: 1px solid rgba(255,255,255,0.18);
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+      max-width: 95%;
+    }
+    .cover-summary h2 {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: rgba(255,255,255,0.9);
+      margin-bottom: 8px;
+    }
+    .cover-summary p {
+      font-size: 11.5px;
+      color: rgba(255,255,255,0.82);
+      margin-bottom: 6px;
+      text-align: left;
+      line-height: 1.45;
+    }
+    .cover-summary ul {
+      margin: 0 0 0 16px;
+      font-size: 11px;
+      color: rgba(255,255,255,0.85);
+    }
+    .cover-summary li { margin-bottom: 3px; }
+
+    .page-header {
+      border-bottom: 3px solid #1e4d82;
+      padding-bottom: 8px;
+      margin-bottom: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+    }
+    .page-header h2 { font-size: 20px; color: #0f2744; font-weight: 700; }
+    .page-header .page-num { font-size: 10px; color: #64748b; text-transform: uppercase; }
+
+    .section-tag {
+      display: inline-block;
+      background: #1e4d82;
+      color: #fff;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      padding: 3px 9px;
+      border-radius: 4px;
+      margin-bottom: 6px;
+    }
+
+    h3 { font-size: 13px; color: #1e4d82; margin: 8px 0 4px; font-weight: 700; }
+    p { font-size: 11.5px; margin-bottom: 6px; text-align: justify; }
+    ul { margin: 4px 0 6px 16px; font-size: 11.5px; }
+    li { margin-bottom: 3px; }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0; }
+    .card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 9px 11px;
+    }
+    .card h4 { font-size: 11.5px; color: #0f2744; margin-bottom: 4px; font-weight: 700; }
+    .card p, .card ul { font-size: 10.5px; margin-bottom: 0; }
+    .card ul { margin-left: 12px; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 10.5px; margin: 8px 0; }
+    th { background: #1e4d82; color: #fff; text-align: left; padding: 6px 8px; font-weight: 600; }
+    td { border: 1px solid #e2e8f0; padding: 5px 8px; vertical-align: top; }
+    tr:nth-child(even) td { background: #f8fafc; }
+
+    .metric-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 10px 0; }
+    .metric {
+      background: linear-gradient(180deg, #f0f7ff, #e8f1fb);
+      border: 1px solid #bfd7f0;
+      border-radius: 6px;
+      padding: 8px 6px;
+      text-align: center;
+    }
+    .metric .value { font-size: 17px; font-weight: 700; color: #1e4d82; }
+    .metric .label { font-size: 9px; color: #475569; margin-top: 3px; line-height: 1.25; }
+
+    .highlight-box {
+      background: #fffbeb;
+      border-left: 4px solid #f59e0b;
+      padding: 8px 11px;
+      margin: 10px 0;
+      font-size: 10.5px;
+    }
+
+    .info-box {
+      background: #f0f7ff;
+      border-left: 4px solid #1e4d82;
+      padding: 7px 10px;
+      margin: 6px 0;
+      font-size: 10.5px;
+    }
+
+    .integration-highlight {
+      background: linear-gradient(180deg, #eef4fb 0%, #f8fafc 100%);
+      border: 2px solid #1e4d82;
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin: 8px 0;
+    }
+    .integration-highlight h3 {
+      margin: 0 0 5px;
+      font-size: 12px;
+      color: #0f2744;
+    }
+    .integration-highlight .intro {
+      font-size: 10px;
+      margin-bottom: 6px;
+      color: #334155;
+    }
+    .integration-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 8px;
+    }
+    .integration-item {
+      background: #fff;
+      border: 1px solid #bfd7f0;
+      border-radius: 6px;
+      padding: 8px 9px;
+    }
+    .integration-item h4 {
+      font-size: 11px;
+      color: #1e4d82;
+      margin-bottom: 4px;
+      font-weight: 700;
+    }
+    .integration-item ul {
+      margin: 0 0 0 12px;
+      font-size: 9.5px;
+      line-height: 1.3;
+    }
+    .integration-item li { margin-bottom: 2px; }
+
+    .console-explainer-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin: 10px 0;
+    }
+    .console-explainer {
+      background: #f8fafc;
+      border: 2px solid #1e4d82;
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .console-explainer h3 {
+      margin: 0 0 6px;
+      font-size: 12px;
+      color: #0f2744;
+    }
+    .console-explainer .sub {
+      font-size: 9.5px;
+      color: #64748b;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin: 6px 0 3px;
+    }
+    .console-explainer p {
+      font-size: 10.5px;
+      margin-bottom: 4px;
+      text-align: left;
+    }
+    .console-explainer ul {
+      margin: 0 0 0 14px;
+      font-size: 10px;
+    }
+    .console-explainer li { margin-bottom: 2px; }
+
+    .architecture {
+      background: #0f2744;
+      color: #e2e8f0;
+      border-radius: 6px;
+      padding: 10px 12px;
+      font-family: "Courier New", monospace;
+      font-size: 9.5px;
+      line-height: 1.5;
+      margin: 8px 0;
+      white-space: pre;
+    }
+
+    .conclusion-list { list-style: none; margin-left: 0; }
+    .conclusion-list li { padding-left: 18px; position: relative; margin-bottom: 5px; font-size: 11.5px; }
+    .conclusion-list li::before { content: "✓"; position: absolute; left: 0; color: #059669; font-weight: 700; }
+
+    .footer-note {
+      flex-shrink: 0;
+      margin-top: auto;
+      font-size: 9px;
+      color: #94a3b8;
+      border-top: 1px solid #e2e8f0;
+      padding-top: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- PAGE 1 -->
+  <section class="page cover">
+    <div class="cover-badge">Project Presentation</div>
+    <h1>AI Assurance Platform</h1>
+    <p class="cover-tagline">Assure AI agents, APIs, and automation — validate, measure, secure, and deploy with confidence.</p>
+    <div class="cover-summary">
+      <h2>Executive Summary</h2>
+      <p>
+        As organizations adopt AI agents and autonomous workflows, assurance remains fragmented:
+        browser testing, API validation, release scoring, and security probing are often handled
+        in separate tools with no shared evidence. The AI Assurance Platform closes this gap with
+        four integrated consoles in one workspace — shared session history, analytics, Postgres
+        storage, and deep integration with Jira, Confluence, and Microsoft Teams.
+      </p>
+      <ul>
+        <li><strong>Innovation &amp; AI Maturity</strong> — structured four-stage model (Explore → Validate → Assure → Defend) guiding teams from prototyping to production-ready AI</li>
+        <li><strong>Measurable Impact</strong> — DeepEval LLM-as-judge scoring, Allure test reports, schema drift alerts, and pass/warn/fail release verdicts</li>
+        <li><strong>Scalability &amp; Replicability</strong> — Docker-ready Postgres backend, linked project workspaces, CI/CD-friendly API runs, multi-language UI</li>
+        <li><strong>AI Ethics</strong> — human-in-the-loop gates, full audit trails, adversarial red teaming, and on-premises LLM deployment options</li>
+      </ul>
+    </div>
+    <div class="pill-row">
+      <span class="pill">Agent Browser · Automate Any App</span>
+      <span class="pill">A2A · Agent-to-Agent</span>
+      <span class="pill">Red Team Security</span>
+      <span class="pill">API Test Console</span>
+    </div>
+    <div class="cover-meta">
+      <div><strong>Document Type</strong>Project Presentation</div>
+      <div><strong>Date</strong>August 2026</div>
+      <div><strong>Platform Stack</strong>FastAPI · React · PostgreSQL · LLM Agents</div>
+      <div><strong>Deployment</strong>Local / Docker / Enterprise Postgres</div>
+    </div>
+  </section>
+
+  <!-- PAGE 2 -->
+  <section class="page">
+    <div class="page-inner">
+    <div class="page-header">
+      <h2>Platform Overview &amp; Innovation</h2>
+      <span class="page-num">Page 2 of 5</span>
+    </div>
+
+    <p>The <strong>AI Assurance Platform</strong> unifies four specialised consoles in one workspace — shared session history, analytics, Postgres storage, and deep integration with Jira, Confluence, and Microsoft Teams.</p>
+
+    <div class="grid-2">
+      <div class="card"><h4>Agent Browser Console</h4><p><strong>Agents that use the browser to automate any application.</strong> Queue natural-language tasks, watch live step logs and screenshots, run scheduled jobs, use HITL OTP gates for sensitive steps, and integrate with Jira, Confluence, and Microsoft Teams.</p></div>
+      <div class="card"><h4>A2A — Agent-to-Agent Go-Live</h4><p>Evaluates AI command agent production readiness. Scores session transcripts with DeepEval and delivers Pass / Warn / Fail release verdicts.</p></div>
+      <div class="card"><h4>Red Team Console</h4><p>Adversarial security testing — prompt injection, jailbreak, data leak, persona hijack — with severity-classified findings.</p></div>
+      <div class="card"><h4>API Test Console</h4><p>OpenAPI ingestion, cross-domain API integration testing, auto-generated suites, drift detection, and Allure reports.</p></div>
+    </div>
+
+    <div class="integration-highlight">
+      <h3>Agent Browser — Automate Any Application</h3>
+      <p class="intro"><strong>Agents that use the browser to automate any application.</strong> Failures, reports, and outcomes flow into Jira, Confluence, and Microsoft Teams from chat or the session UI.</p>
+      <div class="integration-grid">
+        <div class="integration-item">
+          <h4>Jira Integration</h4>
+          <ul>
+            <li>Create issues from chat: <em>"log this to Jira: …"</em></li>
+            <li>Log Issue button on any agent session</li>
+            <li>Search, comment, and transition issues via chat</li>
+          </ul>
+        </div>
+        <div class="integration-item">
+          <h4>Confluence Integration</h4>
+          <ul>
+            <li>Create documentation pages from chat</li>
+            <li>Post result reports with HTML attachment</li>
+            <li>Publish session QA evidence to team wikis</li>
+          </ul>
+        </div>
+        <div class="integration-item">
+          <h4>Microsoft Teams Integration</h4>
+          <ul>
+            <li>Share session QA reports to Teams channels</li>
+            <li>Notify dev/QA teams on agent run outcomes</li>
+            <li>Keep stakeholders aligned without leaving Teams</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <span class="section-tag">1. Innovation &amp; AI Maturity</span>
+    <h3>Four-Stage AI Assurance Maturity Model</h3>
+    <table>
+      <thead><tr><th>Stage</th><th>Console</th><th>Capability</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Explore</strong></td><td>Agent Browser</td><td>Agents that use the browser to automate any application — with Jira/Confluence/Teams integration and screenshot audit trails</td></tr>
+        <tr><td><strong>Validate</strong></td><td>API Test</td><td>Cross-domain API integration testing from OpenAPI specs</td></tr>
+        <tr><td><strong>Assure</strong></td><td>A2A (Agent-to-Agent)</td><td>DeepEval scoring — Pass/Warn/Fail verdicts before production release</td></tr>
+        <tr><td><strong>Defend</strong></td><td>Red Team</td><td>Adversarial probing with severity-tracked remediation</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <div class="footer-note"><span>AI Assurance Platform — Project Presentation</span><span>August 2026</span></div>
+  </section>
+
+  <!-- PAGE 3 -->
+  <section class="page">
+    <div class="page-inner">
+    <div class="page-header">
+      <h2>Measurable Impact &amp; Outcomes</h2>
+      <span class="page-num">Page 3 of 5</span>
+    </div>
+
+    <span class="section-tag">2. Measurable Impact / Outcomes</span>
+    <p>Every console produces structured metrics, exportable reports, and persistent audit artifacts stored in PostgreSQL — transforming subjective assessments into evidence-based, stakeholder-ready decisions.</p>
+
+    <h3>Technical Innovation</h3>
+    <ul>
+      <li><strong>Enterprise collaboration</strong> — Agent Browser automates any application via the browser; integrated with Jira, Confluence, and Microsoft Teams</li>
+      <li><strong>LLM-agnostic design</strong> — local (LM Studio, Ollama), OpenAI, Anthropic, or Browser Use Cloud</li>
+      <li><strong>Real-time observability</strong> — WebSocket streaming of agent thoughts, actions, and browser previews</li>
+      <li><strong>Human-in-the-loop (HITL)</strong> — OTP/text input gates preserving human authority over high-risk steps</li>
+      <li><strong>Linked project workspaces</strong> — Agent Project auto-provisions A2A, Red Team, and API Test projects</li>
+    </ul>
+
+    <div class="metric-row">
+      <div class="metric"><div class="value">4</div><div class="label">DeepEval Quality Dimensions</div></div>
+      <div class="metric"><div class="value">6+</div><div class="label">API Test Categories</div></div>
+      <div class="metric"><div class="value">4</div><div class="label">Red Team Attack Categories</div></div>
+      <div class="metric"><div class="value">100%</div><div class="label">Session Traceability</div></div>
+    </div>
+
+    <div class="console-explainer-grid">
+      <div class="console-explainer">
+        <h3>A2A — Agent-to-Agent Go-Live Console</h3>
+        <p><strong>What it does:</strong> The A2A console evaluates whether your AI command agents are ready for production. It scores actual agent session transcripts using DeepEval LLM-as-judge metrics — faithfulness, policy adherence, persona consistency, and task coverage — then produces a weighted <strong>Pass / Warn / Fail</strong> verdict with configurable thresholds, run history, and weekly analytics.</p>
+        <div class="sub">How it helps your team</div>
+        <ul>
+          <li><strong>QA teams</strong> — objective, repeatable release criteria instead of manual spot-checks</li>
+          <li><strong>Product owners</strong> — data-driven go/no-go decisions before agents reach users</li>
+          <li><strong>Engineering</strong> — catches quality regressions early via scored run history</li>
+          <li><strong>Stakeholders</strong> — shared Pass/Warn/Fail language for agent readiness</li>
+          <li>Auto-linked to Agent Browser — scores reflect real agent behaviour, not theory</li>
+        </ul>
+      </div>
+      <div class="console-explainer">
+        <h3>Red Team Console</h3>
+        <p><strong>What it does:</strong> The Red Team console proactively attacks your AI agents with adversarial scenarios — prompt injection, jailbreak attempts, data leak probes, and persona hijack tests. Each attempt is logged, classified by severity (Critical → Low), and stored in a reusable attack library for continuous regression testing.</p>
+        <div class="sub">How it helps your team</div>
+        <ul>
+          <li><strong>Security teams</strong> — systematic AI resilience testing without ad-hoc manual probing</li>
+          <li><strong>Developers</strong> — prioritised findings by severity for faster, focused remediation</li>
+          <li><strong>Compliance</strong> — documented evidence that adversarial testing was performed</li>
+          <li><strong>QA</strong> — extends coverage beyond functional tests into AI-specific security risks</li>
+          <li>Auto-linked to Agent projects — security assurance grows as agents evolve</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3>Cross-Domain API Integration Testing</h3>
+    <p>Modern applications span multiple API domains — authentication, payments, inventory, notifications — each owned by different teams. The API Test Console validates cross-service workflows by chaining multi-step E2E flows with variable passing, OAuth2 token propagation, and assertion checks across domain boundaries.</p>
+
+    <h3>Operational Outcomes — Before vs. After</h3>
+    <table>
+      <thead><tr><th>Outcome Area</th><th>Before</th><th>With Platform</th></tr></thead>
+      <tbody>
+        <tr><td>Agent release</td><td>Manual spot-checks, no scoring</td><td>DeepEval weighted scores with configurable pass/warn/fail thresholds</td></tr>
+        <tr><td>API regression</td><td>Ad-hoc Postman scripts per developer</td><td>Auto-generated full-spectrum suites with schema drift and flaky alerts</td></tr>
+        <tr><td>Cross-domain flows</td><td>Untested hand-offs between services</td><td>Multi-step E2E flows with variable passing and OAuth2 across domains</td></tr>
+        <tr><td>AI security</td><td>Informal one-off prompt attempts</td><td>Structured red team library with severity classification and tracking</td></tr>
+        <tr><td>Audit trail</td><td>Scattered screenshots, no central record</td><td>Postgres blobs, exportable QA reports, Jira/Confluence/Teams hand-off</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <div class="footer-note"><span>AI Assurance Platform — Project Presentation</span><span>August 2026</span></div>
+  </section>
+
+  <!-- PAGE 4 -->
+  <section class="page">
+    <div class="page-inner">
+    <div class="page-header">
+      <h2>Scalability &amp; Replicability</h2>
+      <span class="page-num">Page 4 of 5</span>
+    </div>
+
+    <span class="section-tag">3. Scalability &amp; Replicability</span>
+    <p>The platform is designed to grow from a single developer laptop to a shared enterprise deployment. Modular console architecture, a standardised PostgreSQL data layer, Docker Compose provisioning, and open integration points ensure assurance workflows can be replicated consistently across projects, teams, and geographic regions.</p>
+
+    <div class="architecture">┌──────────────────────────────────────────────────────┐
+│  Agent Browser │ A2A │ Red Team │ API Test  (React UI) │
+└───────────────────────┬──────────────────────────────┘
+                        │ REST + WebSocket (FastAPI)
+┌───────────────────────▼──────────────────────────────┐
+│  Agent Queue │ LLM Factory │ DeepEval │ API Test Engine│
+└───────────────────────┬──────────────────────────────┘
+┌───────────────────────▼──────────────────────────────┐
+│  PostgreSQL 16 — sessions, blobs, projects, reports    │
+└──────────────────────────────────────────────────────┘</div>
+
+    <div class="grid-2">
+      <div class="card"><h4>Horizontal Scalability</h4><ul><li>Multi-user shared Postgres deployments for team-wide session and report access</li><li>Configurable concurrent agent limits (<code>MAX_CONCURRENT_AGENTS</code>) for resource control</li><li>Blob storage in Postgres enables stateless API tier scaling</li><li>Docker Compose provides one-command local Postgres 16 provisioning</li></ul></div>
+      <div class="card"><h4>Deployment Flexibility</h4><ul><li>Single-machine developer setup via <code>./start.sh</code> — API and UI in one command</li><li>Cloud LLM or fully local (LM Studio / Ollama) — no vendor lock-in</li><li>Migration scripts from SQLite and legacy file-based data directories</li><li>Multi-language UI support: English, Arabic, and Hindi</li></ul></div>
+    </div>
+
+    <h3>Replicability Scenarios</h3>
+    <p>The consistent Project → Configure → Execute → Report pattern means new assurance workflows can be stood up in minutes and repeated across the organisation:</p>
+    <table>
+      <thead><tr><th>Scenario</th><th>Platform Support</th></tr></thead>
+      <tbody>
+        <tr><td>New AI product onboarding</td><td>Agent Project auto-links A2A, Red Team, and API Test consoles — one workspace, full coverage</td></tr>
+        <tr><td>CI/CD pipeline integration</td><td>Programmatic API test runs with Allure reports stored under <code>data/api_test_reports/</code></td></tr>
+        <tr><td>Cross-team API assurance</td><td>Import multiple OpenAPI specs and run cross-domain integration flows across service boundaries</td></tr>
+        <tr><td>Scheduled regression</td><td>Jobs poll every ~15s; recurring agent tasks run without manual intervention</td></tr>
+        <tr><td>Enterprise integration</td><td>Jira, Confluence, and Microsoft Teams connectors; Keycloak-ready auth; first-boot settings seed</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Technology Stack</h3>
+    <ul>
+      <li><strong>Backend:</strong> Python 3.11+, FastAPI, uv package manager, browser-use open-source agent framework</li>
+      <li><strong>Frontend:</strong> React, Vite, Tailwind CSS — responsive single-page application</li>
+      <li><strong>Data &amp; Standards:</strong> PostgreSQL 16, OpenAPI 3.x, DeepEval, Allure-compatible reports, WebSocket live events</li>
+    </ul>
+    </div>
+    <div class="footer-note"><span>AI Assurance Platform — Project Presentation</span><span>August 2026</span></div>
+  </section>
+
+  <!-- PAGE 5 -->
+  <section class="page">
+    <div class="page-inner">
+    <div class="page-header">
+      <h2>AI Ethics &amp; Conclusion</h2>
+      <span class="page-num">Page 5 of 5</span>
+    </div>
+
+    <span class="section-tag">4. AI Ethics &amp; Responsible Implementation</span>
+    <p>Responsible AI deployment requires more than policy documents — it demands embedded operational controls, transparent observability, proactive adversarial testing, and data sovereignty options. These principles are built directly into the platform workflow, not added as an afterthought.</p>
+
+    <div class="grid-2">
+      <div class="card"><h4>Transparency &amp; Accountability</h4><ul><li>Live WebSocket streaming of agent thoughts and actions</li><li>Per-step browser screenshot archive for audit and review</li><li>Exportable HTML QA reports with embedded evidence</li><li>Jira, Confluence, and Teams integration from agent sessions</li></ul></div>
+      <div class="card"><h4>Human-in-the-Loop Governance</h4><ul><li>Agents pause and request OTP or text input for sensitive steps</li><li>Session pause, resume, and stop controls at any time</li><li>Chat gate distinguishes general conversation from actionable tasks</li><li>Prevents fully autonomous execution on high-risk operations</li></ul></div>
+      <div class="card"><h4>Security &amp; Adversarial Resilience</h4><ul><li>Red team tests: prompt injection, jailbreak, data leak, persona hijack</li><li>Severity classification (Critical → Low) for prioritised remediation</li><li>API security test suites with SSRF-safe URL validation</li><li>Policy adherence scoring enforced in A2A go-live evaluation</li></ul></div>
+      <div class="card"><h4>Privacy &amp; Data Sovereignty</h4><ul><li>Local LLM option — sensitive data never leaves the organisation</li><li>Self-hosted PostgreSQL for all session and blob storage</li><li>Configurable API keys via Settings UI, not hardcoded in source</li><li>DeepEval telemetry explicitly opted out by default</li></ul></div>
+    </div>
+
+    <h3>Ethical Framework Alignment</h3>
+    <table>
+      <thead><tr><th>Principle</th><th>Implementation</th></tr></thead>
+      <tbody>
+        <tr><td>Transparency</td><td>Full action timeline, screenshot archive, exportable reports</td></tr>
+        <tr><td>Accountability</td><td>Jira/Confluence/Teams logging; Postgres audit trail for all runs</td></tr>
+        <tr><td>Security</td><td>Red teaming, API security suites, OAuth2-aware testing</td></tr>
+        <tr><td>Human Agency</td><td>HITL gates, session controls, configurable autonomy</td></tr>
+        <tr><td>Reliability</td><td>Faithfulness scoring; drift alerts; flaky detection</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Conclusion</h3>
+    <p>The AI Assurance Platform provides a comprehensive, production-oriented solution for organisations seeking to mature their AI capabilities responsibly. By unifying browser agent testing, cross-domain API assurance, quantitative go-live evaluation, and adversarial security into one platform, it delivers the innovation, measurable outcomes, scalability, and ethical safeguards required for confident enterprise AI deployment.</p>
+
+    <ul class="conclusion-list">
+      <li><strong>Innovation &amp; AI Maturity</strong> — Four-stage assurance model guiding teams from exploration through adversarial defense</li>
+      <li><strong>Measurable Impact</strong> — DeepEval scores, Allure reports, cross-domain API validation, drift and flaky analytics</li>
+      <li><strong>Scalability &amp; Replicability</strong> — Postgres-backed, Docker-ready, LLM-agnostic, linked workspaces across teams</li>
+      <li><strong>AI Ethics</strong> — HITL controls, full audit trails, structured red teaming, and on-premises deployment options</li>
+    </ul>
+    </div>
+    <div class="footer-note"><span>AI Assurance Platform — Project Presentation</span><span>August 2026</span></div>
+  </section>
+
+</body>
+</html>

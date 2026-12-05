@@ -28,8 +28,9 @@ export default function LogIssueModal({ session, onClose, onDone }: Props) {
   const [resultUrl, setResultUrl] = useState('')
 
   useEffect(() => {
-    void api.integrationStatus().then(setStatus).catch(() => setStatus(null))
-  }, [])
+    const pid = session.project_id || undefined
+    void api.integrationStatus(pid).then(setStatus).catch(() => setStatus(null))
+  }, [session.project_id])
 
   const submit = async () => {
     setBusy(true)
@@ -42,6 +43,7 @@ export default function LogIssueModal({ session, onClose, onDone }: Props) {
           description: description.trim(),
           issue_type: issueType,
           session_id: session.id,
+          agent_project_id: session.project_id || undefined,
         })
         setResultUrl(r.url)
       } else {
@@ -49,6 +51,7 @@ export default function LogIssueModal({ session, onClose, onDone }: Props) {
           title: summary.trim(),
           body_html: '',
           session_id: session.id,
+          agent_project_id: session.project_id || undefined,
         })
         setResultUrl(r.url)
       }

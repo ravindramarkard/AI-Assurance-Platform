@@ -14,9 +14,18 @@ import {
   type UiFontSize,
 } from '../preferences'
 
+export type SettingsSection =
+  | 'appearance'
+  | 'consoles'
+  | 'llm'
+  | 'keycloak'
+  | 'atlassian'
+
 type Props = {
   settings: AppSettings | null
   onSaved: (s: AppSettings) => void
+  /** Open a specific admin section. */
+  initialSection?: SettingsSection
 }
 
 type FormState = {
@@ -50,9 +59,7 @@ type FormState = {
   keycloak_redirect_uri: string
 }
 
-type SettingsSection = 'appearance' | 'consoles' | 'llm' | 'keycloak' | 'atlassian'
-
-export default function SettingsPanel({ settings, onSaved }: Props) {
+export default function SettingsPanel({ settings, onSaved, initialSection }: Props) {
   const {
     theme,
     setTheme,
@@ -102,7 +109,11 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
   const [llmTestMsg, setLlmTestMsg] = useState('')
   const [llmTesting, setLlmTesting] = useState(false)
   const [keycloakTestMsg, setKeycloakTestMsg] = useState('')
-  const [section, setSection] = useState<SettingsSection>('appearance')
+  const [section, setSection] = useState<SettingsSection>(initialSection || 'appearance')
+
+  useEffect(() => {
+    if (initialSection) setSection(initialSection)
+  }, [initialSection])
   const [jiraProjects, setJiraProjects] = useState<{ key: string; name: string }[]>([])
   const [confluenceSpaces, setConfluenceSpaces] = useState<{ key: string; name: string }[]>(
     [],
@@ -180,6 +191,13 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
         llm_vision_mode: form.llm_vision_mode,
         ui_theme: theme,
         ui_locale: locale,
+        ui_font: font,
+        ui_font_size: fontSize,
+        ui_console_agentbrowser: consoles.agentbrowser,
+        ui_console_a2a: consoles.a2a,
+        ui_console_redteam: consoles.redteam,
+        ui_console_apitest: consoles.apitest,
+        ui_console_qeagent: consoles.qeagent,
         atlassian_deployment: form.atlassian_deployment,
         jira_auth_type: form.jira_auth_type,
         jira_base_url: form.jira_base_url.trim(),
@@ -220,33 +238,34 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
       onSaved(s)
       setMsg(t('saved'))
       setConfluencePrefill(false)
-      setForm((f) => ({
-        ...f,
-        llm_api_key: '',
-        browser_use_api_key: '',
-        openai_api_key: '',
-        anthropic_api_key: '',
-        jira_api_token: '',
-        confluence_api_token: '',
-        keycloak_password: '',
-        keycloak_client_secret: '',
-        atlassian_deployment:
-          s.atlassian_deployment === 'cloud' ? 'cloud' : 'server',
-        jira_auth_type: s.jira_auth_type === 'pat' ? 'pat' : 'password',
-        jira_base_url: s.jira_base_url || '',
-        jira_email: s.jira_email || '',
-        jira_project_key: s.jira_project_key || '',
-        confluence_auth_type: s.confluence_auth_type === 'pat' ? 'pat' : 'password',
-        confluence_base_url: s.confluence_base_url || '',
-        confluence_email: s.confluence_email || '',
-        confluence_space_key: s.confluence_space_key || '',
-        keycloak_enabled: !!s.keycloak_enabled,
-        keycloak_base_url: s.keycloak_base_url || '',
-        keycloak_realm: s.keycloak_realm || '',
-        keycloak_client_id: s.keycloak_client_id || '',
-        keycloak_username: s.keycloak_username || '',
-        keycloak_redirect_uri: s.keycloak_redirect_uri || '',
-      }))
+      setForm((f) => {
+        return {
+          ...f,
+          llm_api_key: '',
+          browser_use_api_key: '',
+          openai_api_key: '',
+          anthropic_api_key: '',
+          jira_api_token: '',
+          confluence_api_token: '',
+          keycloak_password: '',
+          keycloak_client_secret: '',
+          atlassian_deployment: s.atlassian_deployment === 'cloud' ? 'cloud' : 'server',
+          jira_auth_type: s.jira_auth_type === 'pat' ? 'pat' : 'password',
+          jira_base_url: s.jira_base_url || '',
+          jira_email: s.jira_email || '',
+          jira_project_key: s.jira_project_key || '',
+          confluence_auth_type: s.confluence_auth_type === 'pat' ? 'pat' : 'password',
+          confluence_base_url: s.confluence_base_url || '',
+          confluence_email: s.confluence_email || '',
+          confluence_space_key: s.confluence_space_key || '',
+          keycloak_enabled: !!s.keycloak_enabled,
+          keycloak_base_url: s.keycloak_base_url || '',
+          keycloak_realm: s.keycloak_realm || '',
+          keycloak_client_id: s.keycloak_client_id || '',
+          keycloak_username: s.keycloak_username || '',
+          keycloak_redirect_uri: s.keycloak_redirect_uri || '',
+        }
+      })
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Save failed')
     } finally {
@@ -366,7 +385,6 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
     { id: 'consoles', label: t('consolesSection'), blurb: t('consolesSectionHint') },
     { id: 'llm', label: t('settingsNavLlm'), blurb: t('settingsLlmBlurb') },
     { id: 'keycloak', label: t('keycloakTitle'), blurb: t('keycloakBlurb') },
-    { id: 'atlassian', label: t('atlassianTitle'), blurb: t('atlassianBlurb') },
   ]
   const activeNav = navItems.find((n) => n.id === section) || navItems[0]
 
@@ -376,9 +394,9 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
         <div className="max-w-5xl mx-auto px-4 sm:px-8 pt-8 pb-4">
           <header className="mb-6">
             <h1 className="text-xl font-semibold tracking-tight text-slate-100">
-              {t('settingsTitle')}
+              {t('adminTitle')}
             </h1>
-            <p className="text-sm text-slate-400 mt-1 max-w-2xl">{t('settingsBlurb')}</p>
+            <p className="text-sm text-slate-400 mt-1 max-w-2xl">{t('adminBlurb')}</p>
           </header>
 
           <div className="md:hidden flex gap-2 overflow-x-auto pb-3 mb-2 -mx-1 px-1">
@@ -404,7 +422,7 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
           <div className="flex gap-6 items-start">
             <nav
               className="hidden md:block w-48 shrink-0 sticky top-4"
-              aria-label={t('settingsTitle')}
+              aria-label={t('adminTitle')}
             >
               <ul className="space-y-0.5">
                 {navItems.map((item) => {
@@ -595,6 +613,7 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
                 { id: 'a2a' as const, label: t('navA2A'), blurb: t('a2aConsoleBlurb') },
                 { id: 'redteam' as const, label: t('navRedTeam'), blurb: t('rtConsoleBlurb') },
                 { id: 'apitest' as const, label: t('navApiTest'), blurb: t('apiConsoleBlurb') },
+                { id: 'qeagent' as const, label: t('navQeAgent'), blurb: t('qeConsoleBlurb') },
               ] as const
             ).map((item) => (
               <label

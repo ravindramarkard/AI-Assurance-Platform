@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   test: { environment: 'node' },
   server: {
-    port: 5173,
+    port: 1574,
     proxy: {
       '/api': { target: 'http://127.0.0.1:8742', changeOrigin: true },
       '/ws': { target: 'ws://127.0.0.1:8742', ws: true },

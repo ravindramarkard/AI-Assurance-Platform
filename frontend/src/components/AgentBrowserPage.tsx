@@ -1,5 +1,5 @@
 import { type ReactNode } from 'react'
-import type { AppSettings, Session } from '../api'
+import type { AgentProject, AppSettings, Session } from '../api'
 import { usePreferences } from '../preferences'
 import BrowsersView from './BrowsersView'
 import AnalyticsView from './AnalyticsView'
@@ -19,6 +19,13 @@ export type AgentBrowserPageProps = {
   settings: AppSettings | null
   onSettingsSaved: (s: AppSettings) => void
   onOpenSession: (id: string) => void
+  projects: AgentProject[]
+  projectId: string
+  project: AgentProject | null
+  onProjectChange: (id: string) => void
+  onCreateProject: () => void
+  onDeleteProject: () => void
+  onProjectUpdated: (p: AgentProject) => void
 }
 
 function IconAgents({ className = 'w-4 h-4' }: { className?: string }) {
@@ -82,9 +89,16 @@ export default function AgentBrowserPage({
   settings,
   onSettingsSaved,
   onOpenSession,
+  projects,
+  projectId,
+  project,
+  onProjectChange,
+  onCreateProject,
+  onDeleteProject,
+  onProjectUpdated,
 }: AgentBrowserPageProps) {
   const { t } = usePreferences()
-  const canStart = llmReady === true
+  const canStart = llmReady === true && Boolean(projectId)
 
   const nav: { id: AgentBrowserTab; label: string; icon: ReactNode; badge?: string | null }[] = [
     { id: 'agents', label: t('agentSessions'), icon: <IconAgents /> },
@@ -111,7 +125,7 @@ export default function AgentBrowserPage({
             type="button"
             onClick={onNew}
             disabled={!canStart}
-            title={!canStart ? t('modelNotConnected') : undefined}
+            title={!canStart ? (!projectId ? t('abSelectProjectFirst') : t('modelNotConnected')) : undefined}
             className="mt-3 w-full accent-fill accent-shadow text-[13px] font-semibold py-2 rounded-lg flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <span className="text-base leading-none">+</span>
@@ -144,6 +158,35 @@ export default function AgentBrowserPage({
             </button>
           ))}
         </nav>
+        <div className="mt-auto p-3 border-t border-line space-y-2">
+          <select
+            className="w-full bg-ink-800 border border-line rounded-md px-2 py-1.5 text-[12px] text-slate-200 outline-none focus:border-bu-500"
+            value={projectId}
+            onChange={(e) => onProjectChange(e.target.value)}
+          >
+            <option value="">{t('abSelectProject')}</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={onCreateProject}
+            className="w-full rounded-lg border border-line px-3 py-1.5 text-[12px] text-slate-300 hover:bg-ink-800"
+          >
+            {t('abNewProject')}
+          </button>
+          <button
+            type="button"
+            disabled={!projectId || projects.length <= 1}
+            onClick={onDeleteProject}
+            className="w-full rounded-lg border border-red-900/50 px-3 py-1.5 text-[12px] text-red-300 hover:bg-red-950/40 disabled:opacity-40"
+          >
+            {t('abDeleteProject')}
+          </button>
+        </div>
       </aside>
 
       <div className="flex-1 min-w-0 min-h-0 flex flex-col">
@@ -155,12 +198,20 @@ export default function AgentBrowserPage({
           <ScheduledJobsPage
             settings={settings}
             sessions={sessions}
+            projectId={projectId}
             onOpenSession={onOpenSession}
           />
         )}
-        {tab === 'analytics' && <AnalyticsView sessions={sessions} />}
+        {tab === 'analytics' && (
+          <AnalyticsView sessions={sessions} onOpenSession={onOpenSession} />
+        )}
         {tab === 'configuration' && (
-          <AgentBrowserConfiguration settings={settings} onSaved={onSettingsSaved} />
+          <AgentBrowserConfiguration
+            settings={settings}
+            project={project}
+            onSaved={onSettingsSaved}
+            onProjectUpdated={onProjectUpdated}
+          />
         )}
       </div>
     </main>

@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8742
     max_concurrent_agents: int = 2
+    # Postgres DSN (Compose default: postgresql://aia:aia@127.0.0.1:5432/aia)
+    database_url: str = "postgresql://aia:aia@127.0.0.1:5432/aia"
     data_dir: Path = ROOT / "data"
     headless: bool = True
     # chromium = Playwright Chrome-for-Testing / headless-shell

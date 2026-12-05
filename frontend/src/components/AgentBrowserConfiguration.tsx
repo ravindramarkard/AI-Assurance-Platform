@@ -1,15 +1,19 @@
 import { useEffect, useState } from 'react'
-import { api, type AppSettings, type BrowserEngine } from '../api'
+import { api, type AgentProject, type AppSettings, type BrowserEngine } from '../api'
 import { usePreferences } from '../preferences'
+import ProjectIntegrationsPanel from './ProjectIntegrationsPanel'
 
 export type AgentBrowserConfigurationProps = {
   settings: AppSettings | null
+  project: AgentProject | null
   onSaved: (s: AppSettings) => void
+  onProjectUpdated: (p: AgentProject) => void
 }
 
 type ScreenshotArchive = 'always' | 'on_failure' | 'never'
 
 type FormState = {
+  name: string
   headless: boolean
   screenshot_archive: ScreenshotArchive
   screenshot_archive_user_set: boolean
@@ -30,10 +34,13 @@ function normalizeArchive(v: unknown, headless: boolean): ScreenshotArchive {
 
 export default function AgentBrowserConfiguration({
   settings,
+  project,
   onSaved,
+  onProjectUpdated,
 }: AgentBrowserConfigurationProps) {
   const { t } = usePreferences()
   const [form, setForm] = useState<FormState>({
+    name: '',
     headless: true,
     screenshot_archive: 'on_failure',
     screenshot_archive_user_set: false,
@@ -46,45 +53,60 @@ export default function AgentBrowserConfiguration({
   const [msg, setMsg] = useState('')
 
   useEffect(() => {
-    if (!settings) return
-    const engine = (settings.browser_engine || 'chromium') as BrowserEngine
-    const headless = settings.headless
+    const cfg = project?.config || {}
+    const headless = cfg.headless ?? settings?.headless ?? true
+    const engine = (cfg.browser_engine || settings?.browser_engine || 'chromium') as BrowserEngine
     setForm({
+      name: project?.name || '',
       headless,
-      screenshot_archive: normalizeArchive(settings.screenshot_archive, headless),
-      screenshot_archive_user_set: Boolean(settings.screenshot_archive_user_set),
+      screenshot_archive: normalizeArchive(cfg.screenshot_archive ?? settings?.screenshot_archive, headless),
+      screenshot_archive_user_set: Boolean(
+        cfg.screenshot_archive_user_set ?? settings?.screenshot_archive_user_set,
+      ),
       browser_engine: ['chromium', 'chrome', 'custom'].includes(engine) ? engine : 'chromium',
-      browser_executable: settings.browser_executable || '',
-      application_url: settings.application_url || '',
-      max_concurrent_agents: Math.max(1, Math.min(8, Number(settings.max_concurrent_agents) || 2)),
+      browser_executable: cfg.browser_executable || '',
+      application_url: cfg.application_url || '',
+      max_concurrent_agents: Math.max(1, Math.min(8, Number(settings?.max_concurrent_agents) || 2)),
     })
-  }, [settings])
+  }, [project, settings])
 
   const save = async () => {
+    if (!project) {
+      setMsg(t('abSelectProjectFirst'))
+      return
+    }
     setSaving(true)
     setMsg('')
     try {
+      const updated = await api.updateAgentProject(project.id, {
+        name: form.name.trim() || project.name,
+        config: {
+          application_url: form.application_url.trim(),
+          browser_engine: form.browser_engine,
+          browser_executable: form.browser_executable.trim(),
+          headless: form.headless,
+          screenshot_archive: form.screenshot_archive,
+          screenshot_archive_user_set: form.screenshot_archive_user_set,
+        },
+      })
+      onProjectUpdated(updated)
       const s = await api.updateSettings({
-        application_url: form.application_url.trim(),
         max_concurrent_agents: Math.max(1, Math.min(8, Number(form.max_concurrent_agents) || 2)),
-        browser_engine: form.browser_engine,
-        browser_executable: form.browser_executable.trim(),
-        headless: form.headless,
-        screenshot_archive: form.screenshot_archive,
-        screenshot_archive_user_set: form.screenshot_archive_user_set,
       })
       onSaved(s)
       setMsg(t('saved'))
-      const headless = s.headless
-      setForm({
+      const headless = Boolean(updated.config.headless)
+      setForm((prev) => ({
+        ...prev,
+        name: updated.name,
         headless,
-        screenshot_archive: normalizeArchive(s.screenshot_archive, headless),
-        screenshot_archive_user_set: Boolean(s.screenshot_archive_user_set),
-        browser_engine: (s.browser_engine as BrowserEngine) || form.browser_engine,
-        browser_executable: s.browser_executable || '',
-        application_url: s.application_url || '',
+        screenshot_archive: normalizeArchive(updated.config.screenshot_archive, headless),
+        screenshot_archive_user_set: Boolean(updated.config.screenshot_archive_user_set),
+        browser_engine: (updated.config.browser_engine as BrowserEngine) || prev.browser_engine,
+        browser_executable: updated.config.browser_executable || '',
+        application_url: updated.config.application_url || '',
         max_concurrent_agents: Math.max(1, Math.min(8, Number(s.max_concurrent_agents) || 2)),
-      })
+      }))
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Save failed')
     } finally {
@@ -112,6 +134,14 @@ export default function AgentBrowserConfiguration({
     { value: 'custom', label: 'Custom path', detail: 'Your own Chrome/Chromium binary' },
   ]
 
+  if (!project) {
+    return (
+      <div className="flex-1 overflow-y-auto scroll p-6 min-w-0 bg-ink-950">
+        <p className="text-sm text-slate-400">{t('abSelectProjectFirst')}</p>
+      </div>
+    )
+  }
+
   return (
     <div className="flex-1 overflow-y-auto scroll p-6 min-w-0 bg-ink-950">
       <header className="mb-5 max-w-2xl">
@@ -122,6 +152,16 @@ export default function AgentBrowserConfiguration({
       </header>
 
       <div className="max-w-lg">
+        <div className="mb-6 border-t border-line pt-5">
+          <h2 className="text-sm font-medium text-slate-200 mb-3">{t('abProjectName')}</h2>
+          <input
+            type="text"
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500"
+          />
+        </div>
+
         <div className="mb-6 border-t border-line pt-5">
           <h2 className="text-sm font-medium text-slate-200 mb-3">{t('applicationUrl')}</h2>
           <label className="block mb-2">
@@ -161,10 +201,7 @@ export default function AgentBrowserConfiguration({
               className="w-28 bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500"
             />
           </label>
-          <p className="text-[11px] text-slate-500">
-            With 1, a new agent stays <span className="text-slate-400">queued</span> until the current
-            one finishes. Raise to 2+ to run multiple agents in parallel.
-          </p>
+          <p className="text-[11px] text-slate-500">{t('abConcurrencyGlobalNote')}</p>
         </div>
 
         <div className="mb-6 border-t border-line pt-5">
@@ -268,6 +305,10 @@ export default function AgentBrowserConfiguration({
           {saving ? t('saving') : t('saveSettings')}
         </button>
         {msg && <span className="ml-3 text-xs text-slate-400">{msg}</span>}
+      </div>
+
+      <div className="max-w-2xl">
+        <ProjectIntegrationsPanel project={project} onProjectUpdated={onProjectUpdated} />
       </div>
     </div>
   )

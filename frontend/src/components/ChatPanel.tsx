@@ -16,6 +16,7 @@ import ScheduleJobModal from './ScheduleJobModal'
 import LogIssueModal from './LogIssueModal'
 import MessageActions from './MessageActions'
 import VoiceInputButton from './VoiceInputButton'
+import type { ExportPreview } from '../messageExport'
 
 type Props = {
   session: Session | null
@@ -28,6 +29,10 @@ type Props = {
   /** Delete current session and leave the workspace */
   onClearSession?: () => void
   onOpenFile?: (path: string) => void
+  /** Preview HTML/PDF export in the right panel */
+  onPreviewExport: (preview: ExportPreview) => void
+  /** Return to Agent Sessions history list */
+  onBackToSessions?: () => void
   onScheduled?: () => void
   onOpenScheduled?: () => void
 }
@@ -354,6 +359,8 @@ export default function ChatPanel({
   onControl,
   onClearSession,
   onOpenFile,
+  onPreviewExport,
+  onBackToSessions,
   onScheduled,
   onOpenScheduled,
 }: Props) {
@@ -598,6 +605,17 @@ export default function ChatPanel({
   return (
     <main className="flex-1 flex flex-col min-w-0 bg-ink-900">
       <div className="h-12 border-b border-line flex items-center px-4 gap-3 flex-shrink-0">
+        {onBackToSessions && (
+          <button
+            type="button"
+            onClick={onBackToSessions}
+            className="flex items-center gap-1 px-2 py-1 rounded-md border border-line bg-ink-800 hover:border-bu-500/60 hover:text-bu-300 text-slate-300 text-[12px] font-medium flex-shrink-0"
+            title="Back to Agent Sessions"
+          >
+            <span aria-hidden>←</span>
+            Sessions
+          </button>
+        )}
         <div className="type-title text-slate-100 truncate">{session.title}</div>
         {session.model && (
           <span className="px-2 py-0.5 rounded-full bg-bu-500/10 text-bu-500 text-[11px] font-semibold border border-bu-500/30 flex items-center gap-1">
@@ -765,11 +783,12 @@ export default function ChatPanel({
                 {m.content}
                 <MessageActions
                   content={m.content}
-                  title={session?.title || session?.task || 'AgentBrowser report'}
+                  title={session?.title || session?.task || 'Command Agent report'}
                   prompt={promptByAssistantId.get(m.id) || session?.task || ''}
                   sessionId={session?.id}
                   events={events}
                   onOpenFile={onOpenFile}
+                  onPreviewExport={onPreviewExport}
                 />
               </div>
             )
@@ -1113,25 +1132,6 @@ export default function ChatPanel({
             <p className="text-[10px] text-slate-600 mt-1.5">{t('followUpHint')}</p>
           </div>
         )}
-        {(session.status === 'completed' || session.status === 'failed' || session.status === 'stopped') && (
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setScheduleOpen(true)}
-              className="flex-1 min-w-[140px] text-left text-xs px-3 py-2 rounded-lg border border-line bg-ink-850 hover:border-bu-500/50 text-slate-300 flex items-center gap-2"
-            >
-              <span>⏱</span>
-              <span>{t('scheduleJob')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={clearSession}
-              className="text-xs px-3 py-2 rounded-lg border border-line bg-ink-850 hover:border-slate-500 text-slate-300 font-medium"
-            >
-              {t('clearSession')}
-            </button>
-          </div>
-        )}
         {llmReady === false && (
           <div className="rounded-xl border border-amber-700/50 bg-amber-950/40 px-3 py-2 text-[12px] text-amber-200">
             {t('modelNotConnected')}
@@ -1219,7 +1219,13 @@ export default function ChatPanel({
           }}
           onClose={() => setScheduleOpen(false)}
           onCreate={async (body: CreateScheduledJobBody) => {
-            await api.createScheduledJob(body)
+            const projectId = (session?.project_id || '').trim()
+            if (!projectId) throw new Error(t('abSelectProjectFirst'))
+            await api.createScheduledJob({
+              ...body,
+              project_id: projectId,
+              job_type: 'agent',
+            })
             setScheduleOpen(false)
             setScheduleToast(t('scheduleCreatedToast'))
             onScheduled?.()
