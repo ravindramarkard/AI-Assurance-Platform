@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, type AgentProject } from '../api'
 import { usePreferences } from '../preferences'
 
-type Tab = 'jira' | 'confluence' | 'gitlab'
+type Tab = 'jira' | 'confluence' | 'gitlab' | 'testrail'
 
 type IntegrationForm = {
   atlassian_deployment: 'server' | 'cloud'
@@ -19,6 +19,11 @@ type IntegrationForm = {
   gitlab_base_url: string
   gitlab_access_token: string
   gitlab_project_id: string
+  testrail_base_url: string
+  testrail_email: string
+  testrail_api_key: string
+  testrail_project_id: string
+  testrail_suite_id: string
 }
 
 const emptyForm = (): IntegrationForm => ({
@@ -36,6 +41,11 @@ const emptyForm = (): IntegrationForm => ({
   gitlab_base_url: 'https://gitlab.com',
   gitlab_access_token: '',
   gitlab_project_id: '',
+  testrail_base_url: '',
+  testrail_email: '',
+  testrail_api_key: '',
+  testrail_project_id: '',
+  testrail_suite_id: '',
 })
 
 type Props = {
@@ -50,9 +60,12 @@ export default function ProjectIntegrationsPanel({ project, onProjectUpdated }: 
   const [hasJiraToken, setHasJiraToken] = useState(false)
   const [hasConfToken, setHasConfToken] = useState(false)
   const [hasGitlabToken, setHasGitlabToken] = useState(false)
+  const [hasTestrailKey, setHasTestrailKey] = useState(false)
   const [jiraProjects, setJiraProjects] = useState<{ key: string; name: string }[]>([])
   const [confSpaces, setConfSpaces] = useState<{ key: string; name: string }[]>([])
   const [gitlabProjects, setGitlabProjects] = useState<{ key: string; name: string }[]>([])
+  const [testrailProjects, setTestrailProjects] = useState<{ key: string; name: string }[]>([])
+  const [testrailSuites, setTestrailSuites] = useState<{ key: string; name: string }[]>([])
   const [msg, setMsg] = useState('')
   const [testMsg, setTestMsg] = useState('')
   const [saving, setSaving] = useState(false)
@@ -63,6 +76,7 @@ export default function ProjectIntegrationsPanel({ project, onProjectUpdated }: 
       setHasJiraToken(false)
       setHasConfToken(false)
       setHasGitlabToken(false)
+      setHasTestrailKey(false)
       return
     }
     const c = project.config || {}
@@ -81,13 +95,21 @@ export default function ProjectIntegrationsPanel({ project, onProjectUpdated }: 
       gitlab_base_url: c.gitlab_base_url || 'https://gitlab.com',
       gitlab_access_token: '',
       gitlab_project_id: c.gitlab_project_id || '',
+      testrail_base_url: c.testrail_base_url || '',
+      testrail_email: c.testrail_email || '',
+      testrail_api_key: '',
+      testrail_project_id: c.testrail_project_id || '',
+      testrail_suite_id: c.testrail_suite_id || '',
     })
     setHasJiraToken(!!c.has_jira_api_token)
     setHasConfToken(!!c.has_confluence_api_token)
     setHasGitlabToken(!!c.has_gitlab_access_token)
+    setHasTestrailKey(!!c.has_testrail_api_key)
     setJiraProjects([])
     setConfSpaces([])
     setGitlabProjects([])
+    setTestrailProjects([])
+    setTestrailSuites([])
     setTestMsg('')
     setMsg('')
   }, [project?.id, project?.updated_at])
@@ -112,6 +134,10 @@ export default function ProjectIntegrationsPanel({ project, onProjectUpdated }: 
         confluence_space_key: form.confluence_space_key.trim(),
         gitlab_base_url: form.gitlab_base_url.trim(),
         gitlab_project_id: form.gitlab_project_id.trim(),
+        testrail_base_url: form.testrail_base_url.trim(),
+        testrail_email: form.testrail_email.trim(),
+        testrail_project_id: form.testrail_project_id.trim(),
+        testrail_suite_id: form.testrail_suite_id.trim(),
       }
       if (form.jira_api_token && !form.jira_api_token.includes('••'))
         body.jira_api_token = form.jira_api_token
@@ -119,16 +145,20 @@ export default function ProjectIntegrationsPanel({ project, onProjectUpdated }: 
         body.confluence_api_token = form.confluence_api_token
       if (form.gitlab_access_token && !form.gitlab_access_token.includes('••'))
         body.gitlab_access_token = form.gitlab_access_token
+      if (form.testrail_api_key && !form.testrail_api_key.includes('••'))
+        body.testrail_api_key = form.testrail_api_key
       const updated = await api.updateAgentProject(project.id, { config: body })
       onProjectUpdated(updated)
       setHasJiraToken(!!updated.config?.has_jira_api_token)
       setHasConfToken(!!updated.config?.has_confluence_api_token)
       setHasGitlabToken(!!updated.config?.has_gitlab_access_token)
+      setHasTestrailKey(!!updated.config?.has_testrail_api_key)
       setForm((f) => ({
         ...f,
         jira_api_token: '',
         confluence_api_token: '',
         gitlab_access_token: '',
+        testrail_api_key: '',
       }))
       setMsg(t('saved'))
     } catch (e) {
@@ -187,6 +217,7 @@ export default function ProjectIntegrationsPanel({ project, onProjectUpdated }: 
             { id: 'jira' as const, label: t('atlassianTabJira') },
             { id: 'confluence' as const, label: t('atlassianTabConfluence') },
             { id: 'gitlab' as const, label: t('gitlabTab') },
+            { id: 'testrail' as const, label: t('testrailTab') },
           ]
         ).map((item) => (
           <button
@@ -402,6 +433,98 @@ export default function ProjectIntegrationsPanel({ project, onProjectUpdated }: 
           >
             {t('testGitlab')}
           </button>
+        </div>
+      )}
+
+      {tab === 'testrail' && (
+        <div className="space-y-2 max-w-xl">
+          <label className="block">
+            <span className="text-xs text-slate-400 block mb-1">{t('testrailBaseUrl')}</span>
+            <input
+              type="url"
+              value={form.testrail_base_url}
+              onChange={(e) => setForm({ ...form, testrail_base_url: e.target.value })}
+              placeholder="https://yourcompany.testrail.io"
+              className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm font-mono"
+            />
+          </label>
+          <label className="block">
+            <span className="text-xs text-slate-400 block mb-1">{t('testrailEmail')}</span>
+            <input
+              type="text"
+              value={form.testrail_email}
+              onChange={(e) => setForm({ ...form, testrail_email: e.target.value })}
+              className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm"
+            />
+          </label>
+          <label className="block">
+            <span className="text-xs text-slate-400 block mb-1">{t('testrailApiKey')}</span>
+            <input
+              type="password"
+              value={form.testrail_api_key}
+              placeholder={hasTestrailKey ? '••••••••' : ''}
+              onChange={(e) => setForm({ ...form, testrail_api_key: e.target.value })}
+              className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm font-mono"
+            />
+          </label>
+          <label className="block">
+            <span className="text-xs text-slate-400 block mb-1">{t('testrailProject')}</span>
+            <select
+              value={form.testrail_project_id}
+              onChange={(e) => setForm({ ...form, testrail_project_id: e.target.value })}
+              className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm"
+            >
+              <option value="">{t('testrailProjectLoadHint')}</option>
+              {testrailProjects.map((p) => (
+                <option key={p.key} value={p.key}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block">
+            <span className="text-xs text-slate-400 block mb-1">{t('testrailSuite')}</span>
+            <select
+              value={form.testrail_suite_id}
+              onChange={(e) => setForm({ ...form, testrail_suite_id: e.target.value })}
+              className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm"
+            >
+              <option value="">{t('testrailSuiteLoadHint')}</option>
+              {testrailSuites.map((s) => (
+                <option key={s.key} value={s.key}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="px-3 py-1.5 rounded-md border border-line text-xs text-slate-300"
+            onClick={() => {
+              void api
+                .testIntegration('testrail', project.id)
+                .then((r) => {
+                  const projects = r.projects || []
+                  const suites = r.suites || []
+                  setTestrailProjects(projects)
+                  setTestrailSuites(suites)
+                  setTestMsg(
+                    `TestRail OK · ${projects.length} projects` +
+                      (form.testrail_project_id ? ` · ${suites.length} suites` : ''),
+                  )
+                  if (!form.testrail_project_id && projects[0]) {
+                    setForm((f) => ({ ...f, testrail_project_id: projects[0].key }))
+                  } else if (!form.testrail_suite_id && suites[0]) {
+                    setForm((f) => ({ ...f, testrail_suite_id: suites[0].key }))
+                  }
+                })
+                .catch((e) => setTestMsg(e instanceof Error ? e.message : String(e)))
+            }}
+          >
+            {t('testTestrail')}
+          </button>
+          <p className="text-[11px] text-slate-500">{t('testrailSuiteHint')}</p>
+          <p className="text-[11px] text-slate-500 mt-2">{t('testrailKnowledgeHint')}</p>
         </div>
       )}
 

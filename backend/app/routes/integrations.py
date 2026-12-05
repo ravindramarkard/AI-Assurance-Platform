@@ -51,11 +51,20 @@ def _cfg(s: dict) -> dict[str, str]:
         "gitlab_base_url": str(s.get("gitlab_base_url") or "").strip(),
         "gitlab_access_token": str(s.get("gitlab_access_token") or "").strip(),
         "gitlab_project_id": str(s.get("gitlab_project_id") or "").strip(),
+        "testrail_base_url": str(s.get("testrail_base_url") or "").strip(),
+        "testrail_email": str(s.get("testrail_email") or "").strip(),
+        "testrail_api_key": str(s.get("testrail_api_key") or "").strip(),
+        "testrail_project_id": str(s.get("testrail_project_id") or "").strip(),
+        "testrail_suite_id": str(s.get("testrail_suite_id") or "").strip(),
     }
 
 
 def _gitlab_ready(s: dict[str, str]) -> bool:
     return bool(s.get("gitlab_base_url") and s.get("gitlab_access_token") and s.get("gitlab_project_id"))
+
+
+def _testrail_ready(s: dict[str, str]) -> bool:
+    return bool(s.get("testrail_base_url") and s.get("testrail_email") and s.get("testrail_api_key"))
 
 
 async def _resolve_project_id(
@@ -159,6 +168,12 @@ async def integration_status(project_id: str | None = None):
             "base_url": s["gitlab_base_url"] or None,
             "project_id": s["gitlab_project_id"] or None,
         },
+        "testrail": {
+            "configured": _testrail_ready(s),
+            "base_url": s["testrail_base_url"] or None,
+            "project_id": s["testrail_project_id"] or None,
+            "suite_id": s["testrail_suite_id"] or None,
+        },
     }
 
 
@@ -205,6 +220,36 @@ async def test_connection(body: IntegrationTestRequest):
             return await atlassian.test_jira(
                 base, _jira_auth_user(s), s["jira_api_token"], deployment=dep
             )
+        if body.service == "testrail":
+            if not _testrail_ready(s):
+                raise HTTPException(
+                    400,
+                    "Set TestRail base URL, email, and API key in Project → Configuration → Integrations",
+                )
+            from ..qe_agent import testrail as testrail_client
+
+            result = await testrail_client.test_testrail(
+                s["testrail_base_url"], s["testrail_email"], s["testrail_api_key"]
+            )
+            projects = await testrail_client.get_projects(
+                s["testrail_base_url"], s["testrail_email"], s["testrail_api_key"]
+            )
+            out = {
+                **result,
+                "projects": [{"key": p["id"], "name": p["name"]} for p in projects],
+            }
+            if s["testrail_project_id"]:
+                try:
+                    suites = await testrail_client.get_suites(
+                        s["testrail_base_url"],
+                        s["testrail_email"],
+                        s["testrail_api_key"],
+                        s["testrail_project_id"],
+                    )
+                    out["suites"] = [{"key": sd["id"], "name": sd["name"]} for sd in suites]
+                except Exception:
+                    logger.warning("TestRail get_suites failed for project %s", s["testrail_project_id"])
+            return out
         if not _confluence_auth_ready(s):
             raise HTTPException(
                 400,

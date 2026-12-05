@@ -325,6 +325,163 @@ async def search_jira_issues(
     return {"ok": True, "jql": jql, "issues": issues_out, "deployment": deployment}
 
 
+async def get_jira_issue(
+    *,
+    base_url: str,
+    username: str,
+    token: str,
+    issue_key: str,
+    deployment: Deployment = "server",
+) -> dict[str, Any] | None:
+    """Fetch one issue's summary/status/description/recent comments for Q&A context."""
+    base = _normalize_base(base_url)
+    root = _jira_api_root(base, deployment)
+    key = (issue_key or "").strip().upper()
+    if not key:
+        return None
+    from urllib.parse import quote
+
+    try:
+        data = await _request(
+            "GET",
+            f"{root}/issue/{quote(key)}?fields=summary,status,description,assignee,updated,comment",
+            username=username,
+            token=token,
+            deployment=deployment,
+        )
+    except RuntimeError:
+        return None
+    fields = data.get("fields") or {}
+    if not isinstance(fields, dict):
+        return None
+    status = ((fields.get("status") or {}) if isinstance(fields.get("status"), dict) else {}).get("name") or ""
+    desc_raw = fields.get("description")
+    description = _plain_text_from_doc(desc_raw) if deployment == "cloud" else str(desc_raw or "")
+    comments_raw = ((fields.get("comment") or {}).get("comments") or [])[-3:]
+    comments: list[str] = []
+    for c in comments_raw:
+        if not isinstance(c, dict):
+            continue
+        body = c.get("body")
+        text = _plain_text_from_doc(body) if deployment == "cloud" else str(body or "")
+        author = (c.get("author") or {}).get("displayName") or ""
+        if text.strip():
+            comments.append(f"{author}: {text.strip()[:400]}")
+    return {
+        "key": key,
+        "summary": str(fields.get("summary") or "")[:300],
+        "status": str(status),
+        "description": description.strip()[:1500],
+        "comments": comments,
+        "url": f"{base}/browse/{key}",
+    }
+
+
+def _plain_text_from_doc(node: Any) -> str:
+    """Extract plain text from Atlassian Document Format (Cloud) or return str(node)."""
+    if node is None:
+        return ""
+    if isinstance(node, str):
+        return node
+    if not isinstance(node, dict):
+        return str(node)
+    out: list[str] = []
+
+    def walk(n: Any) -> None:
+        if isinstance(n, dict):
+            if n.get("type") == "text" and n.get("text"):
+                out.append(str(n["text"]))
+            for child in n.get("content") or []:
+                walk(child)
+        elif isinstance(n, list):
+            for child in n:
+                walk(child)
+
+    walk(node)
+    return " ".join(out)
+
+
+def _strip_html(raw: str) -> str:
+    import re as _re
+
+    text = _re.sub(r"<[^>]+>", " ", raw or "")
+    text = (
+        text.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", '"')
+    )
+    return _re.sub(r"\s+", " ", text).strip()
+
+
+async def search_confluence_pages(
+    *,
+    base_url: str,
+    username: str,
+    token: str,
+    query: str,
+    space_key: str | None = None,
+    deployment: Deployment = "server",
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """CQL text search, optionally scoped to a space. Returns id/title/url (no body)."""
+    base = _normalize_base(base_url)
+    root = _confluence_api_root(base, deployment)
+    q = (query or "").strip().replace('"', "'")
+    if not q:
+        return []
+    cql = f'type=page and text~"{q}"'
+    if space_key:
+        cql += f' and space="{space_key}"'
+    from urllib.parse import quote
+
+    data = await _request(
+        "GET",
+        f"{root}/content/search?cql={quote(cql)}&limit={max(1, min(limit, 20))}",
+        username=username,
+        token=token,
+        deployment=deployment,
+    )
+    results = data.get("results") if isinstance(data, dict) else None
+    out: list[dict[str, Any]] = []
+    for row in results or []:
+        if not isinstance(row, dict):
+            continue
+        page_id = str(row.get("id") or "").strip()
+        if not page_id:
+            continue
+        title = str(row.get("title") or "")
+        links = row.get("_links") or {}
+        web_path = links.get("webui") or ""
+        url = f"{base}{web_path}" if web_path else base
+        out.append({"id": page_id, "title": title, "url": url})
+    return out
+
+
+async def get_confluence_page_body(
+    *,
+    base_url: str,
+    username: str,
+    token: str,
+    page_id: str,
+    deployment: Deployment = "server",
+    max_chars: int = 1500,
+) -> str:
+    """Fetch a page's storage-format body and return plain text, truncated."""
+    base = _normalize_base(base_url)
+    root = _confluence_api_root(base, deployment)
+    data = await _request(
+        "GET",
+        f"{root}/content/{page_id}?expand=body.storage",
+        username=username,
+        token=token,
+        deployment=deployment,
+    )
+    body = ((data.get("body") or {}).get("storage") or {}).get("value") or ""
+    return _strip_html(str(body))[:max_chars]
+
+
 async def add_jira_comment(
     *,
     base_url: str,

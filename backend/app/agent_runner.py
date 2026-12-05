@@ -560,6 +560,14 @@ async def run_session(session_id: str, task: str) -> None:
 
                 reply = await try_console_intent_from_chat(session_id, task)
             if reply is None:
+                from .testcase_agent import try_testcase_agent_from_chat
+
+                reply = await try_testcase_agent_from_chat(session_id, task)
+            if reply is None:
+                from .knowledge_agent import try_knowledge_agent_from_chat
+
+                reply = await try_knowledge_agent_from_chat(session_id, task)
+            if reply is None:
                 reply = general_chat_reply(task, application_url=app_url)
 
         msg = await db.add_message(session_id, "assistant", reply)
@@ -1098,6 +1106,14 @@ async def follow_up(session_id: str, content: str) -> None:
                 from .console_intents import try_console_intent_from_chat
 
                 reply = await try_console_intent_from_chat(session_id, content)
+            if reply is None:
+                from .testcase_agent import try_testcase_agent_from_chat
+
+                reply = await try_testcase_agent_from_chat(session_id, content)
+            if reply is None:
+                from .knowledge_agent import try_knowledge_agent_from_chat
+
+                reply = await try_knowledge_agent_from_chat(session_id, content)
             if reply is None:
                 reply = general_chat_reply(content, application_url=app_url)
         msg = await db.add_message(session_id, "assistant", reply)

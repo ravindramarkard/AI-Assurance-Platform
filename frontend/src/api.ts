@@ -65,6 +65,12 @@ export type AgentProjectConfig = {
   gitlab_access_token?: string
   gitlab_project_id?: string
   has_gitlab_access_token?: boolean
+  testrail_base_url?: string
+  testrail_email?: string
+  testrail_api_key?: string
+  testrail_project_id?: string
+  testrail_suite_id?: string
+  has_testrail_api_key?: boolean
 }
 
 export type AgentProject = {
@@ -1052,7 +1058,10 @@ export const api = {
         ? `/api/integrations/status?project_id=${encodeURIComponent(projectId)}`
         : '/api/integrations/status',
     ).then((r) => json<IntegrationStatus>(r)),
-  testIntegration: (service: 'jira' | 'confluence' | 'keycloak' | 'gitlab', projectId?: string) =>
+  testIntegration: (
+    service: 'jira' | 'confluence' | 'keycloak' | 'gitlab' | 'testrail',
+    projectId?: string,
+  ) =>
     fetch('/api/integrations/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1063,6 +1072,7 @@ export const api = {
         display_name?: string
         projects?: { key: string; name: string }[]
         spaces?: { key: string; name: string }[]
+        suites?: { key: string; name: string }[]
       }>(r),
     ),
   createJiraIssue: (body: {
