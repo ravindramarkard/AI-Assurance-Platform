@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, type Event } from '../api'
 import {
+  buildExportPreview,
   copyText,
-  downloadHtml,
+  downloadExcel,
   embedStepScreenshots,
   eventsToReportSteps,
   extractMentionedFiles,
-  printAsPdf,
+  type ExportPreview,
   type ReportMeta,
 } from '../messageExport'
 
@@ -19,6 +20,45 @@ type Props = {
   /** Session events — used to include step screenshots in HTML/PDF */
   events?: Event[]
   onOpenFile?: (path: string) => void
+  /** Show HTML/PDF in the right-panel preview (download from there). */
+  onPreviewExport: (preview: ExportPreview) => void
+}
+
+// Only offer the HTML/PDF/Excel "report" actions when a browser actually ran
+// in this session, or the user explicitly asked for a report/export — not on
+// every plain chat / console-intent reply (e.g. "red team status").
+const REPORT_REQUEST_RE =
+  /\b(report|export|download|excel|pdf|test\s*cases?|documentation)\b|\bhtml\b/i
+
+function promptRequestsReport(prompt?: string): boolean {
+  return !!prompt && REPORT_REQUEST_RE.test(prompt)
+}
+
+// Mirrors backend/app/console_intents.py's console_intent_kind() patterns.
+// These prompts are routed to the linked API Test / A2A / Red Team console and
+// answered with a short text status (no browser run, nothing to export) —
+// e.g. "show last API report" contains the word "report" but there's no
+// browser-generated report to preview here, just a one-line status/error.
+const _CONSOLE_INTENT_RE =
+  /\b(?:run|call|hit|test|execute)\s+(?:this\s+|the\s+)?(?:endpoint\s*:?\s*)?(?:GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\s+\/\S*/i
+const _CONSOLE_INTENT_RE_2 =
+  /\brun\s+(?:the\s+)?api\s+(?:regression|suite|tests?)\b|\b(?:start|trigger|kick\s?off)\s+(?:the\s+)?api\s+(?:regression|suite|tests?)\b/i
+const _CONSOLE_INTENT_RE_3 =
+  /\b(?:show|see|get|open)\s+(?:the\s+)?(?:last|latest)\s+api\s+report\b|\blast\s+api\s+report\b|\bapi\s+report\b|\bapi\s+results?\b/i
+const _CONSOLE_INTENT_RE_4 =
+  /\brun\s+(?:the\s+)?(?:agent\s+regression|a2a\s+regression|agent-to-agent\s+regression)\b|\ba2a\s+go[- ]?live\b|\bsync\s+a2a\b|\ba2a\s+status\b|\bagent-to-agent\s+(?:status|go[- ]?live)\b/i
+const _CONSOLE_INTENT_RE_5 =
+  /\bred\s?team\s+status\b|\bshow\s+bypasses\b|\bred\s?team\s+(?:results?|summary|attempts?)\b/i
+
+function isConsoleIntentPrompt(prompt?: string): boolean {
+  if (!prompt) return false
+  return (
+    _CONSOLE_INTENT_RE.test(prompt) ||
+    _CONSOLE_INTENT_RE_2.test(prompt) ||
+    _CONSOLE_INTENT_RE_3.test(prompt) ||
+    _CONSOLE_INTENT_RE_4.test(prompt) ||
+    _CONSOLE_INTENT_RE_5.test(prompt)
+  )
 }
 
 let cachedUsername: string | null = null
@@ -36,11 +76,12 @@ async function resolveUsername(): Promise<string> {
 
 export default function MessageActions({
   content,
-  title = 'AgentBrowser report',
+  title = 'Command Agent report',
   prompt,
   sessionId,
   events = [],
   onOpenFile,
+  onPreviewExport,
 }: Props) {
   const [copied, setCopied] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
@@ -50,6 +91,8 @@ export default function MessageActions({
     () => (events || []).filter((e) => e.type === 'step').length,
     [events],
   )
+  const showReportActions =
+    stepCount > 0 || (promptRequestsReport(prompt) && !isConsoleIntentPrompt(prompt))
 
   useEffect(() => {
     if (username) return
@@ -106,50 +149,65 @@ export default function MessageActions({
           <span aria-hidden>{copied ? '✓' : '⧉'}</span>
           {copied ? 'Copied' : 'Copy'}
         </button>
-        <button
-          type="button"
-          className={btn}
-          disabled={!!busy}
-          onClick={() =>
-            void run('html', async () => {
-              const meta = await buildMetaWithSteps()
-              downloadHtml(content, meta)
-            })
-          }
-          title={
-            stepCount > 0
-              ? `Download HTML with ${stepCount} step screenshot(s)`
-              : 'Download as HTML file'
-          }
-        >
-          <span aria-hidden>📄</span>
-          {busy === 'html' ? 'Preparing…' : 'HTML'}
-        </button>
-        <button
-          type="button"
-          className={btn}
-          disabled={!!busy}
-          onClick={() =>
-            void run('pdf', async () => {
-              const meta = await buildMetaWithSteps()
-              if (!printAsPdf(content, meta)) {
-                window.alert(
-                  'Could not open the print dialog. An HTML file was downloaded instead — open it and use Print → Save as PDF.',
-                )
+        {showReportActions && (
+          <>
+            <button
+              type="button"
+              className={btn}
+              disabled={!!busy}
+              onClick={() =>
+                void run('html', async () => {
+                  const meta = await buildMetaWithSteps()
+                  onPreviewExport(buildExportPreview(content, meta, 'html'))
+                })
               }
-            })
-          }
-          title={
-            stepCount > 0
-              ? `Print / Save as PDF with ${stepCount} step screenshot(s)`
-              : 'Open print dialog — choose Save as PDF'
-          }
-        >
-          <span aria-hidden>⇩</span>
-          {busy === 'pdf' ? 'Preparing…' : 'PDF'}
-        </button>
+              title={
+                stepCount > 0
+                  ? `Preview HTML with ${stepCount} step screenshot(s)`
+                  : 'Preview as HTML — download from the panel'
+              }
+            >
+              <span aria-hidden>📄</span>
+              {busy === 'html' ? 'Preparing…' : 'HTML'}
+            </button>
+            <button
+              type="button"
+              className={btn}
+              disabled={!!busy}
+              onClick={() =>
+                void run('pdf', async () => {
+                  const meta = await buildMetaWithSteps()
+                  onPreviewExport(buildExportPreview(content, meta, 'pdf'))
+                })
+              }
+              title={
+                stepCount > 0
+                  ? `Preview PDF with ${stepCount} step screenshot(s)`
+                  : 'Preview report — download / Save as PDF from the panel'
+              }
+            >
+              <span aria-hidden>⇩</span>
+              {busy === 'pdf' ? 'Preparing…' : 'PDF'}
+            </button>
+            <button
+              type="button"
+              className={btn}
+              disabled={!!busy}
+              onClick={() =>
+                void run('excel', async () => {
+                  const meta = await buildMetaWithSteps()
+                  downloadExcel(content, meta)
+                })
+              }
+              title="Download test cases as Excel-compatible CSV (proper columns)"
+            >
+              <span aria-hidden>▦</span>
+              {busy === 'excel' ? 'Preparing…' : 'Excel'}
+            </button>
+          </>
+        )}
       </div>
-      {stepCount > 0 && (
+      {showReportActions && stepCount > 0 && (
         <p className="text-[10px] text-slate-500">
           HTML / PDF include {stepCount} step{stepCount === 1 ? '' : 's'} with screenshots and
           details.

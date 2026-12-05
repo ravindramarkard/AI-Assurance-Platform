@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react'
-import { api, type AppSettings, type LlmModelsCatalog, type LlmProvider } from '../api'
+import { api, type AppSettings } from '../api'
 import {
   FONT_LABEL_KEYS,
   FONT_OPTIONS,
@@ -14,34 +14,40 @@ import {
   type UiFontSize,
 } from '../preferences'
 
+export type SettingsSection =
+  | 'appearance'
+  | 'consoles'
+  | 'llm'
+  | 'keycloak'
+  | 'atlassian'
+
 type Props = {
   settings: AppSettings | null
   onSaved: (s: AppSettings) => void
+  /** Open a specific admin section. */
+  initialSection?: SettingsSection
 }
-
-const EMPTY_CATALOG: LlmModelsCatalog = { local: [], openai: [], anthropic: [] }
-
-function asProvider(p: string): LlmProvider {
-  return p === 'openai' || p === 'anthropic' ? p : 'local'
-}
-
-type SettingsSection = 'appearance' | 'consoles' | 'llm' | 'keycloak' | 'atlassian'
 
 type FormState = {
   llm_provider: string
   llm_base_url: string
   llm_model: string
-  llm_models: LlmModelsCatalog
   llm_api_key: string
+  llm_vision_mode: 'auto' | 'on' | 'off'
+  llm_temperature: number
   browser_use_api_key: string
   openai_api_key: string
   anthropic_api_key: string
   atlassian_deployment: 'server' | 'cloud'
+  jira_auth_type: 'password' | 'pat'
   jira_base_url: string
   jira_email: string
   jira_api_token: string
   jira_project_key: string
+  confluence_auth_type: 'password' | 'pat'
   confluence_base_url: string
+  confluence_email: string
+  confluence_api_token: string
   confluence_space_key: string
   keycloak_enabled: boolean
   keycloak_base_url: string
@@ -53,7 +59,7 @@ type FormState = {
   keycloak_redirect_uri: string
 }
 
-export default function SettingsPanel({ settings, onSaved }: Props) {
+export default function SettingsPanel({ settings, onSaved, initialSection }: Props) {
   const {
     theme,
     setTheme,
@@ -71,17 +77,22 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
     llm_provider: 'local',
     llm_base_url: 'http://localhost:1234/v1',
     llm_model: 'local-model',
-    llm_models: { ...EMPTY_CATALOG },
     llm_api_key: '',
+    llm_vision_mode: 'auto',
+    llm_temperature: 0.1,
     browser_use_api_key: '',
     openai_api_key: '',
     anthropic_api_key: '',
     atlassian_deployment: 'server',
+    jira_auth_type: 'password',
     jira_base_url: '',
     jira_email: '',
     jira_api_token: '',
     jira_project_key: '',
+    confluence_auth_type: 'password',
     confluence_base_url: '',
+    confluence_email: '',
+    confluence_api_token: '',
     confluence_space_key: '',
     keycloak_enabled: false,
     keycloak_base_url: '',
@@ -92,48 +103,76 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
     keycloak_password: '',
     keycloak_redirect_uri: '',
   })
-  const [modelDraft, setModelDraft] = useState('')
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState('')
   const [testMsg, setTestMsg] = useState('')
   const [llmTestMsg, setLlmTestMsg] = useState('')
   const [llmTesting, setLlmTesting] = useState(false)
   const [keycloakTestMsg, setKeycloakTestMsg] = useState('')
-  const [section, setSection] = useState<SettingsSection>('appearance')
+  const [section, setSection] = useState<SettingsSection>(initialSection || 'appearance')
+
+  useEffect(() => {
+    if (initialSection) setSection(initialSection)
+  }, [initialSection])
+  const [jiraProjects, setJiraProjects] = useState<{ key: string; name: string }[]>([])
+  const [confluenceSpaces, setConfluenceSpaces] = useState<{ key: string; name: string }[]>(
+    [],
+  )
+  const [atlassianTab, setAtlassianTab] = useState<'jira' | 'confluence'>('jira')
+  const [confluencePrefill, setConfluencePrefill] = useState(false)
 
   useEffect(() => {
     if (!settings) return
-    const provider = asProvider(settings.llm_provider || 'local')
-    const model = settings.llm_model || 'local-model'
-    const catalog: LlmModelsCatalog = {
-      local: [...(settings.llm_models?.local || [])],
-      openai: [...(settings.llm_models?.openai || [])],
-      anthropic: [...(settings.llm_models?.anthropic || [])],
-    }
-    if (model && !catalog[provider].includes(model)) {
-      catalog[provider] = [...catalog[provider], model]
-    }
-    setForm((f) => ({
-      ...f,
-      llm_provider: provider,
-      llm_base_url: settings.llm_base_url || f.llm_base_url,
-      llm_model: model,
-      llm_models: catalog,
-      atlassian_deployment:
-        settings.atlassian_deployment === 'cloud' ? 'cloud' : 'server',
-      jira_base_url: settings.jira_base_url || '',
-      jira_email: settings.jira_email || '',
-      jira_project_key: settings.jira_project_key || '',
-      confluence_base_url: settings.confluence_base_url || '',
-      confluence_space_key: settings.confluence_space_key || '',
-      keycloak_enabled: !!settings.keycloak_enabled,
-      keycloak_base_url: settings.keycloak_base_url || '',
-      keycloak_realm: settings.keycloak_realm || '',
-      keycloak_client_id: settings.keycloak_client_id || '',
-      keycloak_username: settings.keycloak_username || '',
-      keycloak_redirect_uri: settings.keycloak_redirect_uri || '',
-    }))
-    setModelDraft('')
+    const provider =
+      settings.llm_provider === 'openai' || settings.llm_provider === 'anthropic'
+        ? settings.llm_provider
+        : 'local'
+    setForm((f) => {
+      const confEmpty = !settings.has_confluence_api_token
+      const jiraHas = !!settings.has_jira_api_token
+      const next = {
+        ...f,
+        llm_provider: provider,
+        llm_base_url: settings.llm_base_url || f.llm_base_url,
+        llm_model: settings.llm_model || f.llm_model,
+        llm_vision_mode:
+          settings.llm_vision_mode === 'on' || settings.llm_vision_mode === 'off'
+            ? settings.llm_vision_mode
+            : 'auto' as const,
+        llm_temperature:
+          typeof settings.llm_temperature === 'number' ? settings.llm_temperature : 0.1,
+        atlassian_deployment:
+          (settings.atlassian_deployment === 'cloud' ? 'cloud' : 'server') as 'server' | 'cloud',
+        jira_auth_type: (settings.jira_auth_type === 'pat' ? 'pat' : 'password') as
+          | 'password'
+          | 'pat',
+        jira_base_url: settings.jira_base_url || '',
+        jira_email: settings.jira_email || '',
+        jira_project_key: settings.jira_project_key || '',
+        confluence_auth_type: (settings.confluence_auth_type === 'pat' ? 'pat' : 'password') as
+          | 'password'
+          | 'pat',
+        confluence_base_url: settings.confluence_base_url || '',
+        confluence_email: settings.confluence_email || '',
+        confluence_space_key: settings.confluence_space_key || '',
+        keycloak_enabled: !!settings.keycloak_enabled,
+        keycloak_base_url: settings.keycloak_base_url || '',
+        keycloak_realm: settings.keycloak_realm || '',
+        keycloak_client_id: settings.keycloak_client_id || '',
+        keycloak_username: settings.keycloak_username || '',
+        keycloak_redirect_uri: settings.keycloak_redirect_uri || '',
+      }
+      if (confEmpty && jiraHas) {
+        next.confluence_auth_type =
+          settings.jira_auth_type === 'pat' ? 'pat' : next.confluence_auth_type
+        next.confluence_email =
+          settings.confluence_email || settings.jira_email || next.confluence_email
+        next.confluence_base_url =
+          settings.confluence_base_url || settings.jira_base_url || next.confluence_base_url
+      }
+      return next
+    })
+    setConfluencePrefill(!settings.has_confluence_api_token && !!settings.has_jira_api_token)
     const th = settings.ui_theme === 'contrast' ? 'light' : settings.ui_theme
     if (th && (THEME_OPTIONS as string[]).includes(th)) setTheme(th as ThemeMode)
     const loc = settings.ui_locale
@@ -148,14 +187,31 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
         llm_provider: form.llm_provider,
         llm_base_url: form.llm_base_url,
         llm_model: form.llm_model,
-        llm_models: form.llm_models,
+        llm_temperature: form.llm_temperature,
+        llm_vision_mode: form.llm_vision_mode,
         ui_theme: theme,
         ui_locale: locale,
+        ui_font: font,
+        ui_font_size: fontSize,
+        ui_console_agentbrowser: consoles.agentbrowser,
+        ui_console_a2a: consoles.a2a,
+        ui_console_redteam: consoles.redteam,
+        ui_console_apitest: consoles.apitest,
+        ui_console_qeagent: consoles.qeagent,
         atlassian_deployment: form.atlassian_deployment,
+        jira_auth_type: form.jira_auth_type,
         jira_base_url: form.jira_base_url.trim(),
-        jira_email: form.jira_email.trim(),
+        jira_email:
+          form.atlassian_deployment === 'server' && form.jira_auth_type === 'pat'
+            ? ''
+            : form.jira_email.trim(),
         jira_project_key: form.jira_project_key.trim(),
+        confluence_auth_type: form.confluence_auth_type,
         confluence_base_url: form.confluence_base_url.trim(),
+        confluence_email:
+          form.atlassian_deployment === 'server' && form.confluence_auth_type === 'pat'
+            ? ''
+            : form.confluence_email.trim(),
         confluence_space_key: form.confluence_space_key.trim(),
         keycloak_enabled: form.keycloak_enabled,
         keycloak_base_url: form.keycloak_base_url.trim(),
@@ -172,6 +228,8 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
         body.anthropic_api_key = form.anthropic_api_key
       if (form.jira_api_token && !form.jira_api_token.includes('••'))
         body.jira_api_token = form.jira_api_token
+      if (form.confluence_api_token && !form.confluence_api_token.includes('••'))
+        body.confluence_api_token = form.confluence_api_token
       if (form.keycloak_password && !form.keycloak_password.includes('••'))
         body.keycloak_password = form.keycloak_password
       if (form.keycloak_client_secret && !form.keycloak_client_secret.includes('••'))
@@ -179,36 +237,35 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
       const s = await api.updateSettings(body)
       onSaved(s)
       setMsg(t('saved'))
-      setForm((f) => ({
-        ...f,
-        llm_provider: asProvider(s.llm_provider || f.llm_provider),
-        llm_model: s.llm_model || f.llm_model,
-        llm_models: {
-          local: [...(s.llm_models?.local || [])],
-          openai: [...(s.llm_models?.openai || [])],
-          anthropic: [...(s.llm_models?.anthropic || [])],
-        },
-        llm_api_key: '',
-        browser_use_api_key: '',
-        openai_api_key: '',
-        anthropic_api_key: '',
-        jira_api_token: '',
-        keycloak_password: '',
-        keycloak_client_secret: '',
-        atlassian_deployment:
-          s.atlassian_deployment === 'cloud' ? 'cloud' : 'server',
-        jira_base_url: s.jira_base_url || '',
-        jira_email: s.jira_email || '',
-        jira_project_key: s.jira_project_key || '',
-        confluence_base_url: s.confluence_base_url || '',
-        confluence_space_key: s.confluence_space_key || '',
-        keycloak_enabled: !!s.keycloak_enabled,
-        keycloak_base_url: s.keycloak_base_url || '',
-        keycloak_realm: s.keycloak_realm || '',
-        keycloak_client_id: s.keycloak_client_id || '',
-        keycloak_username: s.keycloak_username || '',
-        keycloak_redirect_uri: s.keycloak_redirect_uri || '',
-      }))
+      setConfluencePrefill(false)
+      setForm((f) => {
+        return {
+          ...f,
+          llm_api_key: '',
+          browser_use_api_key: '',
+          openai_api_key: '',
+          anthropic_api_key: '',
+          jira_api_token: '',
+          confluence_api_token: '',
+          keycloak_password: '',
+          keycloak_client_secret: '',
+          atlassian_deployment: s.atlassian_deployment === 'cloud' ? 'cloud' : 'server',
+          jira_auth_type: s.jira_auth_type === 'pat' ? 'pat' : 'password',
+          jira_base_url: s.jira_base_url || '',
+          jira_email: s.jira_email || '',
+          jira_project_key: s.jira_project_key || '',
+          confluence_auth_type: s.confluence_auth_type === 'pat' ? 'pat' : 'password',
+          confluence_base_url: s.confluence_base_url || '',
+          confluence_email: s.confluence_email || '',
+          confluence_space_key: s.confluence_space_key || '',
+          keycloak_enabled: !!s.keycloak_enabled,
+          keycloak_base_url: s.keycloak_base_url || '',
+          keycloak_realm: s.keycloak_realm || '',
+          keycloak_client_id: s.keycloak_client_id || '',
+          keycloak_username: s.keycloak_username || '',
+          keycloak_redirect_uri: s.keycloak_redirect_uri || '',
+        }
+      })
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Save failed')
     } finally {
@@ -268,14 +325,26 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
       ) {
         body.anthropic_api_key = form.anthropic_api_key
       }
-      const r = await api.testLlm(body)
+      const r = await api.testLlm({ ...body, llm_vision_mode: form.llm_vision_mode })
+      const visionBit =
+        typeof r.vision_supported === 'boolean'
+          ? r.vision_supported
+            ? ` · ${t('llmVisionAvailable')}`
+            : ` · ${t('llmVisionUnsupported')}`
+          : ''
       setLlmTestMsg(
         r.ok
           ? `${t('llmConnectionOk')}${r.model ? ` — ${r.model}` : ''}${
               r.reply ? ` · “${r.reply.slice(0, 80)}”` : ''
-            }`
+            }${visionBit}`
           : t('llmConnectionFailed'),
       )
+      try {
+        const s = await api.getSettings()
+        onSaved(s)
+      } catch {
+        /* ignore refresh errors */
+      }
     } catch (e) {
       let err = e instanceof Error ? e.message : t('llmConnectionFailed')
       try {
@@ -290,12 +359,32 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
     }
   }
 
+  const statusClass = (text: string) => {
+    const lower = text.toLowerCase()
+    if (
+      lower.includes('fail') ||
+      lower.includes('error') ||
+      lower.includes('unable') ||
+      lower.includes('invalid')
+    ) {
+      return 'text-rose-400'
+    }
+    if (
+      lower.includes('ok') ||
+      lower.includes('success') ||
+      lower.startsWith('jira ok') ||
+      lower.startsWith('confluence ok')
+    ) {
+      return 'text-emerald-400'
+    }
+    return 'text-slate-400'
+  }
+
   const navItems: { id: SettingsSection; label: string; blurb: string }[] = [
     { id: 'appearance', label: t('appearance'), blurb: t('appearanceHint') },
     { id: 'consoles', label: t('consolesSection'), blurb: t('consolesSectionHint') },
     { id: 'llm', label: t('settingsNavLlm'), blurb: t('settingsLlmBlurb') },
     { id: 'keycloak', label: t('keycloakTitle'), blurb: t('keycloakBlurb') },
-    { id: 'atlassian', label: t('atlassianTitle'), blurb: t('atlassianBlurb') },
   ]
   const activeNav = navItems.find((n) => n.id === section) || navItems[0]
 
@@ -304,8 +393,10 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
       <div className="flex-1 min-h-0 overflow-y-auto scroll">
         <div className="max-w-5xl mx-auto px-4 sm:px-8 pt-8 pb-4">
           <header className="mb-6">
-            <h1 className="text-xl font-semibold tracking-tight text-slate-100">{t('settingsTitle')}</h1>
-            <p className="text-sm text-slate-400 mt-1 max-w-2xl">{t('settingsBlurb')}</p>
+            <h1 className="text-xl font-semibold tracking-tight text-slate-100">
+              {t('adminTitle')}
+            </h1>
+            <p className="text-sm text-slate-400 mt-1 max-w-2xl">{t('adminBlurb')}</p>
           </header>
 
           <div className="md:hidden flex gap-2 overflow-x-auto pb-3 mb-2 -mx-1 px-1">
@@ -329,7 +420,10 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
           </div>
 
           <div className="flex gap-6 items-start">
-            <nav className="hidden md:block w-48 shrink-0 sticky top-4" aria-label={t('settingsTitle')}>
+            <nav
+              className="hidden md:block w-48 shrink-0 sticky top-4"
+              aria-label={t('adminTitle')}
+            >
               <ul className="space-y-0.5">
                 {navItems.map((item) => {
                   const active = section === item.id
@@ -358,7 +452,9 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <h2 className="text-sm font-semibold text-slate-100">{activeNav.label}</h2>
-                      <p className="text-[12px] text-slate-500 mt-1 leading-relaxed">{activeNav.blurb}</p>
+                      <p className="text-[12px] text-slate-500 mt-1 leading-relaxed">
+                        {activeNav.blurb}
+                      </p>
                     </div>
                     {section === 'keycloak' && settings?.keycloak_configured && (
                       <span className="text-[10px] uppercase tracking-wide text-emerald-400 font-semibold shrink-0 mt-0.5">
@@ -517,6 +613,7 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
                 { id: 'a2a' as const, label: t('navA2A'), blurb: t('a2aConsoleBlurb') },
                 { id: 'redteam' as const, label: t('navRedTeam'), blurb: t('rtConsoleBlurb') },
                 { id: 'apitest' as const, label: t('navApiTest'), blurb: t('apiConsoleBlurb') },
+                { id: 'qeagent' as const, label: t('navQeAgent'), blurb: t('qeConsoleBlurb') },
               ] as const
             ).map((item) => (
               <label
@@ -583,100 +680,87 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
         {form.llm_provider === 'anthropic' &&
           field('Anthropic API key', 'anthropic_api_key', 'password', settings?.anthropic_api_key || '')}
 
+        {field(t('model'), 'llm_model')}
+
         {(() => {
-          const provider = asProvider(form.llm_provider)
-          const models = form.llm_models[provider] || []
-          const addModel = () => {
-            const next = modelDraft.trim()
-            if (!next) return
-            if (models.includes(next)) {
-              setModelDraft('')
-              return
-            }
+          const setTemp = (n: number) =>
             setForm({
               ...form,
-              llm_models: {
-                ...form.llm_models,
-                [provider]: [...models, next],
-              },
-              llm_model: models.length === 0 ? next : form.llm_model,
+              llm_temperature: Math.max(0, Math.min(1, Number.isFinite(n) ? n : 0.1)),
             })
-            setModelDraft('')
-          }
-          const removeModel = (id: string) => {
-            const remaining = models.filter((m) => m !== id)
-            setForm({
-              ...form,
-              llm_models: { ...form.llm_models, [provider]: remaining },
-              llm_model:
-                form.llm_model === id ? remaining[0] || '' : form.llm_model,
-            })
+          const modes: Array<'auto' | 'on' | 'off'> = ['auto', 'on', 'off']
+          const modeLabel = (m: 'auto' | 'on' | 'off') =>
+            m === 'auto' ? t('llmVisionAuto') : m === 'on' ? t('llmVisionOn') : t('llmVisionOff')
+          let status = t('llmVisionNotProbed')
+          if (form.llm_vision_mode === 'auto') {
+            if (settings?.llm_vision_probe_ok === true) status = t('llmVisionAvailable')
+            else if (settings?.llm_vision_probe_ok === false) status = t('llmVisionUnsupported')
+          } else if (form.llm_vision_mode === 'on') {
+            status = t('llmVisionOn')
+          } else {
+            status = t('llmVisionOff')
           }
           return (
-            <div className="mb-4">
-              <div className="text-xs text-slate-400 mb-1.5">{t('model')} list</div>
-              <ul className="space-y-1.5 mb-2">
-                {models.length === 0 && (
-                  <li className="text-[11px] text-slate-500 px-1">No models yet — add one below.</li>
-                )}
-                {models.map((m) => {
-                  const active = form.llm_model === m
-                  return (
-                    <li
-                      key={m}
-                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-sm ${
-                        active
-                          ? 'border-bu-500 bg-bu-500/10 text-slate-100'
-                          : 'border-line bg-ink-800 text-slate-300'
-                      }`}
-                    >
-                      <span className="min-w-0 flex-1 truncate mono text-xs">{m}</span>
-                      {active && (
-                        <span className="text-[10px] uppercase tracking-wide text-bu-400 font-semibold shrink-0">
-                          Active
-                        </span>
-                      )}
-                      {!active && (
-                        <button
-                          type="button"
-                          className="text-[11px] text-slate-400 hover:text-bu-400 shrink-0"
-                          onClick={() => setForm({ ...form, llm_model: m })}
-                        >
-                          Use
-                        </button>
-                      )}
+            <div className="mb-4 space-y-3">
+              <div>
+                <span className="text-xs text-slate-400 block mb-1.5">{t('llmVision')}</span>
+                <div className="flex gap-1.5" role="radiogroup" aria-label={t('llmVision')}>
+                  {modes.map((m) => {
+                    const active = form.llm_vision_mode === m
+                    return (
                       <button
+                        key={m}
                         type="button"
-                        className="text-[11px] text-slate-500 hover:text-red-400 shrink-0"
-                        onClick={() => removeModel(m)}
-                        aria-label={`Remove ${m}`}
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => setForm({ ...form, llm_vision_mode: m })}
+                        className={`flex-1 px-2 py-1.5 rounded-md border text-xs transition-colors ${
+                          active
+                            ? 'border-bu-500 bg-bu-500/10 text-slate-100'
+                            : 'border-line bg-ink-800 text-slate-300 hover:border-slate-600'
+                        }`}
                       >
-                        Remove
+                        {modeLabel(m)}
                       </button>
-                    </li>
-                  )
-                })}
-              </ul>
-              <div className="flex gap-2">
-                <input
-                  className="flex-1 min-w-0 bg-ink-800 border border-line rounded-md px-2.5 py-1.5 text-sm text-slate-200"
-                  value={modelDraft}
-                  onChange={(e) => setModelDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault()
-                      addModel()
-                    }
-                  }}
-                  placeholder="model id (e.g. gpt-4o)"
-                />
-                <button
-                  type="button"
-                  className="px-3 py-1.5 rounded-md border border-line text-xs text-slate-300 hover:border-bu-500/50 shrink-0"
-                  onClick={addModel}
-                >
-                  Add
-                </button>
+                    )
+                  })}
+                </div>
+                <p className="text-[11px] text-slate-500 mt-1">{t('llmVisionHelp')}</p>
+                <p className="text-[11px] text-slate-400 mt-1">{status}</p>
+                {form.llm_provider === 'local' && form.llm_vision_mode === 'on' && (
+                  <p className="text-[11px] text-amber-400/90 mt-1.5">
+                    {t('llmVisionLocalWarning')}
+                  </p>
+                )}
+              </div>
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="text-xs text-slate-400">{t('llmTemperature')}</span>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    {form.llm_temperature.toFixed(2)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={form.llm_temperature}
+                    onChange={(e) => setTemp(parseFloat(e.target.value))}
+                    className="flex-1 accent-bu-500"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={form.llm_temperature}
+                    onChange={(e) => setTemp(parseFloat(e.target.value))}
+                    className="w-20 bg-ink-800 border border-line rounded-md px-2 py-1.5 text-sm outline-none focus:border-bu-500 font-mono"
+                  />
+                </div>
+                <p className="text-[11px] text-slate-500 mt-1">{t('llmTemperatureHelp')}</p>
               </div>
             </div>
           )
@@ -692,7 +776,7 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
             {llmTesting ? t('testingConnection') : t('testConnection')}
           </button>
           {llmTestMsg && (
-            <span className="text-[11px] text-slate-400 break-all">{llmTestMsg}</span>
+            <span className={`text-[11px] break-all ${statusClass(llmTestMsg)}`}>{llmTestMsg}</span>
           )}
         </div>
                     </div>
@@ -816,14 +900,16 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
             {t('testKeycloak')}
           </button>
           {keycloakTestMsg && (
-            <p className="text-[11px] text-slate-400 mt-2 break-all">{keycloakTestMsg}</p>
+            <p className={`text-[11px] mt-2 break-all ${statusClass(keycloakTestMsg)}`}>
+              {keycloakTestMsg}
+            </p>
           )}
           <p className="text-[10px] text-slate-500 mt-2">{t('keycloakTestHint')}</p>
                     </div>
                   )}
                   {section === 'atlassian' && (
                     <div>
-          <fieldset className="block mb-3">
+          <fieldset className="block mb-4">
             <legend className="text-xs text-slate-400 block mb-1.5">{t('atlassianDeployment')}</legend>
             <div className="flex flex-wrap gap-2">
               {(
@@ -857,116 +943,341 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
                 : t('atlassianCloudHint')}
             </p>
           </fieldset>
-          <label className="block mb-2">
-            <span className="text-xs text-slate-400 block mb-1">{t('jiraSiteUrl')}</span>
-            <input
-              type="url"
-              value={form.jira_base_url}
-              placeholder={
-                form.atlassian_deployment === 'server'
-                  ? 'https://jira.company.com'
-                  : 'https://your-domain.atlassian.net'
-              }
-              onChange={(e) => setForm({ ...form, jira_base_url: e.target.value })}
-              className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500 font-mono text-xs"
-            />
-          </label>
-          <label className="block mb-2">
-            <span className="text-xs text-slate-400 block mb-1">
-              {form.atlassian_deployment === 'server' ? t('atlassianUsername') : t('atlassianEmail')}
-            </span>
-            <input
-              type="text"
-              value={form.jira_email}
-              placeholder={
-                form.atlassian_deployment === 'server' ? 'jdoe' : 'you@company.com'
-              }
-              onChange={(e) => setForm({ ...form, jira_email: e.target.value })}
-              className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500"
-            />
-          </label>
-          <label className="block mb-2">
-            <span className="text-xs text-slate-400 block mb-1">
-              {form.atlassian_deployment === 'server'
-                ? t('atlassianPasswordOrPat')
-                : t('atlassianApiToken')}
-            </span>
-            <input
-              type="password"
-              value={form.jira_api_token}
-              placeholder={
-                settings?.has_jira_api_token
-                  ? '••••••••'
-                  : form.atlassian_deployment === 'server'
-                    ? 'Password or personal access token'
-                    : 'API token'
-              }
-              onChange={(e) => setForm({ ...form, jira_api_token: e.target.value })}
-              className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500 font-mono text-xs"
-            />
-          </label>
-          <label className="block mb-2">
-            <span className="text-xs text-slate-400 block mb-1">{t('jiraProjectKey')}</span>
-            <input
-              type="text"
-              value={form.jira_project_key}
-              placeholder="PROJ"
-              onChange={(e) => setForm({ ...form, jira_project_key: e.target.value })}
-              className="w-40 bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500 font-mono uppercase"
-            />
-          </label>
-          <label className="block mb-2">
-            <span className="text-xs text-slate-400 block mb-1">{t('confluenceSiteUrl')}</span>
-            <input
-              type="url"
-              value={form.confluence_base_url}
-              placeholder="Same as Jira if empty"
-              onChange={(e) => setForm({ ...form, confluence_base_url: e.target.value })}
-              className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500 font-mono text-xs"
-            />
-          </label>
-          <label className="block mb-3">
-            <span className="text-xs text-slate-400 block mb-1">{t('confluenceSpaceKey')}</span>
-            <input
-              type="text"
-              value={form.confluence_space_key}
-              placeholder="TEAM"
-              onChange={(e) => setForm({ ...form, confluence_space_key: e.target.value })}
-              className="w-40 bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500 font-mono"
-            />
-          </label>
-          <div className="flex flex-wrap gap-2 items-center">
-            <button
-              type="button"
-              className="px-3 py-1.5 rounded-md border border-line text-xs text-slate-300 hover:border-bu-500/50"
-              onClick={() => {
-                setTestMsg('')
-                void api
-                  .testIntegration('jira')
-                  .then((r) => setTestMsg(`Jira OK${r.display_name ? ` — ${r.display_name}` : ''}`))
-                  .catch((e) => setTestMsg(e instanceof Error ? e.message : String(e)))
-              }}
-            >
-              {t('testJira')}
-            </button>
-            <button
-              type="button"
-              className="px-3 py-1.5 rounded-md border border-line text-xs text-slate-300 hover:border-bu-500/50"
-              onClick={() => {
-                setTestMsg('')
-                void api
-                  .testIntegration('confluence')
-                  .then((r) =>
-                    setTestMsg(`Confluence OK${r.display_name ? ` — ${r.display_name}` : ''}`),
-                  )
-                  .catch((e) => setTestMsg(e instanceof Error ? e.message : String(e)))
-              }}
-            >
-              {t('testConfluence')}
-            </button>
-            {testMsg && <span className="text-[11px] text-slate-400 break-all">{testMsg}</span>}
+
+          <div className="flex gap-1 mb-4 border-b border-line">
+            {(
+              [
+                { id: 'jira' as const, label: t('atlassianTabJira') },
+                { id: 'confluence' as const, label: t('atlassianTabConfluence') },
+              ]
+            ).map((tab) => {
+              const active = atlassianTab === tab.id
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setAtlassianTab(tab.id)}
+                  className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+                    active
+                      ? 'border-bu-500 text-bu-400'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              )
+            })}
           </div>
-          <p className="mt-2 text-[11px] text-slate-500">{t('chatLogHint')}</p>
+
+          {atlassianTab === 'jira' && (
+            <div>
+              <label className="block mb-2">
+                <span className="text-xs text-slate-400 block mb-1">{t('jiraSiteUrl')}</span>
+                <input
+                  type="url"
+                  value={form.jira_base_url}
+                  placeholder={
+                    form.atlassian_deployment === 'server'
+                      ? 'https://jira.company.com'
+                      : 'https://your-domain.atlassian.net'
+                  }
+                  onChange={(e) => setForm({ ...form, jira_base_url: e.target.value })}
+                  className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500 font-mono text-xs"
+                />
+              </label>
+              {form.atlassian_deployment === 'server' && (
+                <fieldset className="block mb-3">
+                  <legend className="text-xs text-slate-400 block mb-1.5">{t('atlassianAuthType')}</legend>
+                  <div className="flex flex-wrap gap-2">
+                    {(
+                      [
+                        { value: 'password' as const, label: t('atlassianAuthPassword') },
+                        { value: 'pat' as const, label: t('atlassianAuthPat') },
+                      ]
+                    ).map((opt) => {
+                      const active = form.jira_auth_type === opt.value
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => setForm({ ...form, jira_auth_type: opt.value })}
+                          className={`px-3 py-1.5 rounded-md border text-sm transition-colors ${
+                            active
+                              ? 'border-bu-500 bg-bu-500/10 text-bu-400'
+                              : 'border-line bg-ink-800 text-slate-300 hover:border-slate-600'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </fieldset>
+              )}
+              {(form.atlassian_deployment === 'cloud' || form.jira_auth_type === 'password') && (
+                <label className="block mb-2">
+                  <span className="text-xs text-slate-400 block mb-1">
+                    {form.atlassian_deployment === 'server'
+                      ? t('atlassianUsername')
+                      : t('atlassianEmail')}
+                  </span>
+                  <input
+                    type="text"
+                    value={form.jira_email}
+                    placeholder={
+                      form.atlassian_deployment === 'server' ? 'jdoe' : 'you@company.com'
+                    }
+                    onChange={(e) => setForm({ ...form, jira_email: e.target.value })}
+                    className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500"
+                  />
+                </label>
+              )}
+              <label className="block mb-2">
+                <span className="text-xs text-slate-400 block mb-1">
+                  {form.atlassian_deployment === 'cloud'
+                    ? t('atlassianApiToken')
+                    : form.jira_auth_type === 'pat'
+                      ? t('atlassianPat')
+                      : t('atlassianPassword')}
+                </span>
+                <input
+                  type="password"
+                  value={form.jira_api_token}
+                  placeholder={
+                    settings?.has_jira_api_token
+                      ? '••••••••'
+                      : form.atlassian_deployment === 'cloud'
+                        ? 'API token'
+                        : form.jira_auth_type === 'pat'
+                          ? 'Personal access token'
+                          : 'Password'
+                  }
+                  onChange={(e) => setForm({ ...form, jira_api_token: e.target.value })}
+                  className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500 font-mono text-xs"
+                />
+              </label>
+              <label className="block mb-3">
+                <span className="text-xs text-slate-400 block mb-1">{t('jiraProjectKey')}</span>
+                <select
+                  value={form.jira_project_key}
+                  disabled={jiraProjects.length === 0 && !form.jira_project_key}
+                  onChange={(e) => setForm({ ...form, jira_project_key: e.target.value })}
+                  className="w-full max-w-md bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500 disabled:opacity-50"
+                >
+                  <option value="">
+                    {jiraProjects.length === 0 ? t('jiraProjectLoadHint') : '—'}
+                  </option>
+                  {form.jira_project_key &&
+                    !jiraProjects.some((p) => p.key === form.jira_project_key) && (
+                      <option value={form.jira_project_key}>{form.jira_project_key}</option>
+                    )}
+                  {jiraProjects.map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.key} — {p.name}
+                    </option>
+                  ))}
+                </select>
+                {jiraProjects.length === 0 && (
+                  <span className="text-[11px] text-slate-500 mt-1 block">
+                    {t('jiraProjectLoadHint')}
+                  </span>
+                )}
+              </label>
+              <div className="flex flex-wrap gap-2 items-center">
+                <button
+                  type="button"
+                  className="px-3 py-1.5 rounded-md border border-line text-xs text-slate-300 hover:border-bu-500/50"
+                  onClick={() => {
+                    setTestMsg('')
+                    void api
+                      .testIntegration('jira')
+                      .then((r) => {
+                        const projects = r.projects || []
+                        setJiraProjects(projects)
+                        setForm((f) => {
+                          const keep = f.jira_project_key
+                          const next =
+                            keep && projects.some((p) => p.key === keep)
+                              ? keep
+                              : keep || projects[0]?.key || ''
+                          return { ...f, jira_project_key: next }
+                        })
+                        setTestMsg(
+                          `Jira OK${r.display_name ? ` — ${r.display_name}` : ''}${
+                            projects.length ? ` · ${projects.length} projects` : ''
+                          }`,
+                        )
+                      })
+                      .catch((e) => setTestMsg(e instanceof Error ? e.message : String(e)))
+                  }}
+                >
+                  {t('testJira')}
+                </button>
+                {testMsg && atlassianTab === 'jira' && (
+                  <span className={`text-[11px] break-all ${statusClass(testMsg)}`}>{testMsg}</span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {atlassianTab === 'confluence' && (
+            <div>
+              {confluencePrefill && (
+                <p className="text-[11px] text-amber-400/90 mb-3">{t('confluencePrefillHint')}</p>
+              )}
+              <label className="block mb-2">
+                <span className="text-xs text-slate-400 block mb-1">{t('confluenceSiteUrl')}</span>
+                <input
+                  type="url"
+                  value={form.confluence_base_url}
+                  placeholder="Same as Jira if empty"
+                  onChange={(e) => setForm({ ...form, confluence_base_url: e.target.value })}
+                  className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500 font-mono text-xs"
+                />
+              </label>
+              {form.atlassian_deployment === 'server' && (
+                <fieldset className="block mb-3">
+                  <legend className="text-xs text-slate-400 block mb-1.5">{t('atlassianAuthType')}</legend>
+                  <div className="flex flex-wrap gap-2">
+                    {(
+                      [
+                        { value: 'password' as const, label: t('atlassianAuthPassword') },
+                        { value: 'pat' as const, label: t('atlassianAuthPat') },
+                      ]
+                    ).map((opt) => {
+                      const active = form.confluence_auth_type === opt.value
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => setForm({ ...form, confluence_auth_type: opt.value })}
+                          className={`px-3 py-1.5 rounded-md border text-sm transition-colors ${
+                            active
+                              ? 'border-bu-500 bg-bu-500/10 text-bu-400'
+                              : 'border-line bg-ink-800 text-slate-300 hover:border-slate-600'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </fieldset>
+              )}
+              {(form.atlassian_deployment === 'cloud' ||
+                form.confluence_auth_type === 'password') && (
+                <label className="block mb-2">
+                  <span className="text-xs text-slate-400 block mb-1">
+                    {form.atlassian_deployment === 'server'
+                      ? t('atlassianUsername')
+                      : t('atlassianEmail')}
+                  </span>
+                  <input
+                    type="text"
+                    value={form.confluence_email}
+                    placeholder={
+                      form.atlassian_deployment === 'server' ? 'jdoe' : 'you@company.com'
+                    }
+                    onChange={(e) => setForm({ ...form, confluence_email: e.target.value })}
+                    className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500"
+                  />
+                </label>
+              )}
+              <label className="block mb-2">
+                <span className="text-xs text-slate-400 block mb-1">
+                  {form.atlassian_deployment === 'cloud'
+                    ? t('atlassianApiToken')
+                    : form.confluence_auth_type === 'pat'
+                      ? t('atlassianPat')
+                      : t('atlassianPassword')}
+                </span>
+                <input
+                  type="password"
+                  value={form.confluence_api_token}
+                  placeholder={
+                    settings?.has_confluence_api_token
+                      ? '••••••••'
+                      : form.atlassian_deployment === 'cloud'
+                        ? 'API token'
+                        : form.confluence_auth_type === 'pat'
+                          ? 'Personal access token'
+                          : 'Password'
+                  }
+                  onChange={(e) => setForm({ ...form, confluence_api_token: e.target.value })}
+                  className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500 font-mono text-xs"
+                />
+              </label>
+              <label className="block mb-3">
+                <span className="text-xs text-slate-400 block mb-1">{t('confluenceSpaceKey')}</span>
+                <select
+                  value={form.confluence_space_key}
+                  disabled={confluenceSpaces.length === 0 && !form.confluence_space_key}
+                  onChange={(e) => setForm({ ...form, confluence_space_key: e.target.value })}
+                  className="w-full max-w-md bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-bu-500 disabled:opacity-50"
+                >
+                  <option value="">
+                    {confluenceSpaces.length === 0 ? t('confluenceSpaceLoadHint') : '—'}
+                  </option>
+                  {form.confluence_space_key &&
+                    !confluenceSpaces.some((p) => p.key === form.confluence_space_key) && (
+                      <option value={form.confluence_space_key}>
+                        {form.confluence_space_key}
+                      </option>
+                    )}
+                  {confluenceSpaces.map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.key} — {p.name}
+                    </option>
+                  ))}
+                </select>
+                {confluenceSpaces.length === 0 && (
+                  <span className="text-[11px] text-slate-500 mt-1 block">
+                    {t('confluenceSpaceLoadHint')}
+                  </span>
+                )}
+              </label>
+              <div className="flex flex-wrap gap-2 items-center">
+                <button
+                  type="button"
+                  className="px-3 py-1.5 rounded-md border border-line text-xs text-slate-300 hover:border-bu-500/50"
+                  onClick={() => {
+                    setTestMsg('')
+                    void api
+                      .testIntegration('confluence')
+                      .then((r) => {
+                        const spaces = r.spaces || []
+                        setConfluenceSpaces(spaces)
+                        setForm((f) => {
+                          const keep = f.confluence_space_key
+                          const next =
+                            keep && spaces.some((p) => p.key === keep)
+                              ? keep
+                              : keep || spaces[0]?.key || ''
+                          return { ...f, confluence_space_key: next }
+                        })
+                        setTestMsg(
+                          `Confluence OK${r.display_name ? ` — ${r.display_name}` : ''}${
+                            spaces.length ? ` · ${spaces.length} spaces` : ''
+                          }`,
+                        )
+                      })
+                      .catch((e) => setTestMsg(e instanceof Error ? e.message : String(e)))
+                  }}
+                >
+                  {t('testConfluence')}
+                </button>
+                {testMsg && atlassianTab === 'confluence' && (
+                  <span className={`text-[11px] break-all ${statusClass(testMsg)}`}>{testMsg}</span>
+                )}
+              </div>
+            </div>
+          )}
+
+          <p className="mt-3 text-[11px] text-slate-500">{t('chatLogHint')}</p>
                     </div>
                   )}
                 </div>
@@ -990,7 +1301,7 @@ export default function SettingsPanel({ settings, onSaved }: Props) {
           >
             {saving ? t('saving') : t('saveSettings')}
           </button>
-          {msg && <span className="text-xs text-slate-400">{msg}</span>}
+          {msg && <span className={`text-xs ${statusClass(msg)}`}>{msg}</span>}
         </div>
       </div>
     </main>

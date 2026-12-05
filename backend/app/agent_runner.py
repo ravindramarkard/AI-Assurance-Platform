@@ -8,9 +8,10 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from . import db
+from . import blob_store, db
 from .config import schedular_dir, session_dir
 from .llm_factory import build_llm, effective_settings
+from .vision_probe import ensure_vision_for_cfg, needs_live_vision_probe, resolve_vision_mode
 from .run_opts import pop_run_opts
 from .ws import bus
 
@@ -30,6 +31,37 @@ def _apply_session_llm(cfg: dict[str, Any], session_row: dict[str, Any] | None) 
         cfg["llm_provider"] = sess_provider
     if sess_model:
         cfg["llm_model"] = sess_model
+
+
+_PROJECT_RUNTIME_KEYS = (
+    "application_url",
+    "browser_engine",
+    "browser_executable",
+    "headless",
+    "screenshot_archive",
+    "screenshot_archive_user_set",
+)
+
+
+async def _apply_project_runtime(cfg: dict[str, Any], session_row: dict[str, Any] | None) -> None:
+    """Overlay Command Agent project config; empty project fields keep global defaults."""
+    if not session_row:
+        return
+    project_id = (session_row.get("project_id") or "").strip()
+    if not project_id:
+        return
+    project_cfg = await db.get_agent_project_runtime(project_id)
+    for key in _PROJECT_RUNTIME_KEYS:
+        if key not in project_cfg:
+            continue
+        val = project_cfg[key]
+        if key in ("application_url", "browser_engine", "browser_executable", "screenshot_archive"):
+            if isinstance(val, str) and not val.strip():
+                continue
+            if val is None:
+                continue
+        cfg[key] = val
+
 
 _SKIP_FILE_PARTS = frozenset(
     {"browseruse_agent_data", ".git", "__pycache__", "node_modules", ".DS_Store"}
@@ -80,9 +112,22 @@ async def _emit(session_id: str, event_type: str, payload: dict[str, Any]) -> No
 async def _auto_recording_gif(session_id: str, sdir: Path) -> None:
     """Build screenshots/recording.gif from sequential frames (no user click)."""
     try:
+        cfg = await effective_settings()
+        session_row = await db.get_session(session_id) or {}
+        await _apply_project_runtime(cfg, session_row)
+        mode = str(cfg.get("screenshot_archive") or "")
+        if mode == "never":
+            logger.debug("skip recording.gif — screenshot_archive=never")
+            return
+
         from .recording_gif import build_recording_gif
 
         meta = await asyncio.to_thread(build_recording_gif, sdir)
+        gif_path = sdir / meta["path"]
+        if gif_path.is_file():
+            await blob_store.put_session_blob(
+                session_id, meta["path"], gif_path.read_bytes(), "image/gif"
+            )
         await _emit(
             session_id,
             "file_written",
@@ -320,16 +365,39 @@ def _screenshot_from_state(browser_state: Any) -> str | None:
     return None
 
 
-async def _save_shot(screenshots: Path, prefix: str, b64: str) -> str | None:
+async def _save_latest(session_id: str, screenshots: Path, b64: str) -> str | None:
+    """Overwrite screenshots/latest.png (disk cache + Postgres)."""
     try:
         raw = base64.b64decode(b64)
-        # keep a rolling latest + numbered archive
+        screenshots.mkdir(parents=True, exist_ok=True)
+        (screenshots / "latest.png").write_bytes(raw)
+        await blob_store.put_session_blob(
+            session_id, "screenshots/latest.png", raw, "image/png"
+        )
+        return "screenshots/latest.png"
+    except Exception as e:
+        logger.warning("screenshot latest save failed: %s", e)
+        return None
+
+
+async def _save_shot(session_id: str, screenshots: Path, prefix: str, b64: str) -> str | None:
+    """Write latest.png plus a numbered archive file (disk cache + Postgres)."""
+    try:
+        raw = base64.b64decode(b64)
+        screenshots.mkdir(parents=True, exist_ok=True)
         latest = screenshots / "latest.png"
         latest.write_bytes(raw)
-        n = len(list(screenshots.glob(f"{prefix}_*.png")))
+        await blob_store.put_session_blob(
+            session_id, "screenshots/latest.png", raw, "image/png"
+        )
+        n_disk = len(list(screenshots.glob(f"{prefix}_*.png")))
+        n_db = await blob_store.count_session_blobs_like(session_id, prefix)
+        n = max(n_disk, n_db)
         fname = f"{prefix}_{n:04d}.png"
         (screenshots / fname).write_bytes(raw)
-        return f"screenshots/{fname}"
+        logical = f"screenshots/{fname}"
+        await blob_store.put_session_blob(session_id, logical, raw, "image/png")
+        return logical
     except Exception as e:
         logger.warning("screenshot save failed: %s", e)
         return None
@@ -379,14 +447,17 @@ async def _capture_via_agent(agent: Any) -> tuple[str | None, str | None]:
 
 
 async def _preview_loop(session_id: str, agent: Any, screenshots: Path, stop: asyncio.Event) -> None:
-    """Push live preview frames while the agent runs (independent of step callbacks)."""
+    """Push live preview frames while the agent runs (independent of step callbacks).
+
+    Updates latest.png only — does not archive live_####.png (Artifacts stay lean).
+    """
     # wait briefly for browser to come up
     await asyncio.sleep(1.5)
     while not stop.is_set():
         try:
             url, b64 = await _capture_via_agent(agent)
             if b64:
-                rel = await _save_shot(screenshots, "live", b64)
+                rel = await _save_latest(session_id, screenshots, b64)
                 # Prefer path-based previews; include modest b64 only for live WS paint.
                 payload: dict[str, Any] = {"url": url, "screenshot": rel}
                 if len(b64) < 400_000:
@@ -417,6 +488,7 @@ async def run_session(session_id: str, task: str) -> None:
     cfg = await effective_settings()
     session_row = await db.get_session(session_id) or {}
     _apply_session_llm(cfg, session_row)
+    await _apply_project_runtime(cfg, session_row)
     sdir = session_dir(session_id)
     workspace = sdir / "workspace"
     screenshots = sdir / "screenshots"
@@ -430,6 +502,10 @@ async def run_session(session_id: str, task: str) -> None:
     extend_system = merge_extend_system_message(
         str(extend_system) if extend_system else None
     )
+
+    from .hitl_message import HITL_SYSTEM_MESSAGE
+
+    extend_system = f"{extend_system}\n\n{HITL_SYSTEM_MESSAGE}"
 
     # Keycloak SSO — append login instructions when configured
     from . import keycloak as keycloak_mod
@@ -480,10 +556,14 @@ async def run_session(session_id: str, task: str) -> None:
             )
             reply = await try_integration_from_chat(session_id, task)
             if reply is None:
+                from .console_intents import try_console_intent_from_chat
+
+                reply = await try_console_intent_from_chat(session_id, task)
+            if reply is None:
                 reply = general_chat_reply(task, application_url=app_url)
 
-        await db.add_message(session_id, "assistant", reply)
-        await _emit(session_id, "message", {"role": "assistant", "content": reply})
+        msg = await db.add_message(session_id, "assistant", reply)
+        await _emit(session_id, "message", {"role": "assistant", "content": reply, "id": msg["id"]})
         await db.update_session(session_id, status="completed", step_count=0)
         await _emit(session_id, "status", {"status": "completed"})
         await _emit(
@@ -570,19 +650,28 @@ async def run_session(session_id: str, task: str) -> None:
         title = getattr(browser_state, "title", None) if browser_state is not None else None
         screenshot_b64 = _screenshot_from_state(browser_state)
 
-        rel_shot = None
-        if screenshot_b64:
-            rel_shot = await _save_shot(screenshots, "step", screenshot_b64)
-
         thought_fields = _thought_fields(model_output)
         thought = _extract_thought(model_output)
         actions = _extract_actions(model_output)
         written = _files_from_actions(actions, model_output)
 
+        from .screenshot_archive import should_archive_step_screenshot, step_looks_failed
+
+        cfg_now = dict(cfg)
+        await _apply_project_runtime(cfg_now, session_row)
+        mode = str(cfg_now.get("screenshot_archive") or "always")
+        failed = step_looks_failed(actions=actions, thought=thought)
+
+        rel_shot = None
+        if screenshot_b64:
+            await _save_latest(session_id, screenshots, screenshot_b64)
+            if should_archive_step_screenshot(mode, failed=failed):
+                rel_shot = await _save_shot(session_id, screenshots, "step", screenshot_b64)
+
         # Pick up any new files that appeared in the session workspace
         for path in workspace.rglob("*"):
             if path.is_file():
-                rel = str(path.relative_to(workspace))
+                rel = str(path.relative_to(workspace)).replace("\\", "/")
                 if rel not in written:
                     # only announce recently touched files (< 15s)
                     try:
@@ -591,6 +680,13 @@ async def run_session(session_id: str, task: str) -> None:
                             written.append(rel)
                     except Exception:
                         pass
+        for rel in written:
+            try:
+                await blob_store.sync_path_to_session(
+                    session_id, workspace / rel, rel
+                )
+            except Exception:
+                logger.debug("workspace blob sync failed for %s", rel, exc_info=True)
 
         # Keep upload_file whitelist in sync (attachments + agent-written files)
         agent = _live.get(session_id)
@@ -614,7 +710,8 @@ async def run_session(session_id: str, task: str) -> None:
             "screenshot": rel_shot,
             "files_written": written,
         }
-        if screenshot_b64 and len(screenshot_b64) < 1_500_000:
+        # Persist large b64 on step events only when archived (Artifacts evidence)
+        if rel_shot and screenshot_b64 and len(screenshot_b64) < 1_500_000:
             payload["screenshot_b64"] = screenshot_b64
         await _emit(session_id, "step", payload)
 
@@ -622,15 +719,13 @@ async def run_session(session_id: str, task: str) -> None:
             await _emit(session_id, "file_written", {"path": fw, "name": Path(fw).name})
 
         if screenshot_b64:
-            await _emit(
-                session_id,
-                "preview",
-                {
-                    "url": url,
-                    "screenshot": rel_shot,
-                    "screenshot_b64": payload.get("screenshot_b64"),
-                },
-            )
+            preview_payload: dict[str, Any] = {
+                "url": url,
+                "screenshot": rel_shot or "screenshots/latest.png",
+            }
+            if len(screenshot_b64) < 400_000:
+                preview_payload["screenshot_b64"] = screenshot_b64
+            await _emit(session_id, "preview", preview_payload)
 
     async def on_done(history: Any) -> None:
         await _emit(
@@ -656,11 +751,35 @@ async def run_session(session_id: str, task: str) -> None:
             custom_path=cfg.get("browser_executable") or None,
         )
 
+        provider = str(cfg.get("llm_provider") or "local")
+        mode = resolve_vision_mode(
+            str(cfg.get("llm_vision_mode")) if cfg.get("llm_vision_mode") is not None else None
+        )
+        use_vision = await ensure_vision_for_cfg(
+            {**cfg, "llm_vision_mode": mode},
+            force_refresh=False,
+            persist=True,
+        )
+        logger.info(
+            "Agent vision provider=%s mode=%s effective=%s",
+            provider,
+            mode,
+            use_vision,
+        )
+        if mode == "auto" and not use_vision and needs_live_vision_probe(provider):
+            await _emit(
+                session_id,
+                "status",
+                {
+                    "status": "thinking",
+                    "message": "Vision auto-disabled: endpoint rejected image input.",
+                },
+            )
         agent_kwargs: dict[str, Any] = {
             "task": task,  # may include Application / Runtime URL preamble
             "llm": llm,
             "browser": browser,
-            "use_vision": True,
+            "use_vision": use_vision,
             "register_new_step_callback": on_step,
             "register_done_callback": on_done,
             "save_conversation_path": str(sdir / "conversation"),
@@ -676,6 +795,82 @@ async def run_session(session_id: str, task: str) -> None:
         agent_kwargs["extend_system_message"] = extend_system
         if kc_secrets:
             agent_kwargs["sensitive_data"] = kc_secrets
+
+        from browser_use.agent.views import ActionResult
+        from browser_use.tools.service import Tools
+        from pydantic import BaseModel, Field
+
+        from . import human_input as hitl
+
+        class RequestHumanInputParams(BaseModel):
+            prompt: str = Field(..., description="Message shown to the human operator")
+            input_type: str = Field(
+                default="text", description='"otp" or "text"'
+            )
+
+        tools = Tools()
+
+        @tools.action(
+            "Ask the human operator for a value (OTP, MFA code, etc). Blocks until they submit.",
+            param_model=RequestHumanInputParams,
+        )
+        async def request_human_input(params: RequestHumanInputParams) -> ActionResult:
+            itype = params.input_type if params.input_type in ("otp", "text") else "text"
+
+            async def _run_wait() -> tuple[str, str]:
+                return await hitl.begin_wait(session_id, params.prompt, itype)
+
+            wait_task = asyncio.create_task(_run_wait())
+            await asyncio.sleep(0)
+            pending = hitl.get_pending(session_id)
+            if pending:
+                await db.update_session(
+                    session_id,
+                    status="waiting_for_input",
+                    hitl_pending=db.hitl_pending_to_json(pending),
+                )
+                await _emit(
+                    session_id,
+                    "human_input_required",
+                    {
+                        "request_id": pending["request_id"],
+                        "prompt": pending["prompt"],
+                        "input_type": pending["input_type"],
+                    },
+                )
+                await _emit(session_id, "status", {"status": "waiting_for_input"})
+                await db.add_event(
+                    session_id,
+                    "human_input_required",
+                    {
+                        "request_id": pending["request_id"],
+                        "prompt": pending["prompt"],
+                        "input_type": pending["input_type"],
+                    },
+                )
+            try:
+                _rid, value = await wait_task
+            except hitl.HumanInputCancelled as e:
+                return ActionResult(error=f"Human input cancelled ({e.reason})")
+            await db.update_session(session_id, hitl_pending=None, status="running")
+            await _emit(
+                session_id,
+                "status",
+                {"status": "running", "message": "Human input received"},
+            )
+            await db.add_event(
+                session_id,
+                "human_input_resolved",
+                {
+                    "request_id": pending["request_id"] if pending else None,
+                    "redacted": True,
+                },
+            )
+            from .hitl_message import human_input_result_payload
+
+            return ActionResult(**human_input_result_payload(value))
+
+        agent_kwargs["tools"] = tools
 
         agent = Agent(**agent_kwargs)
 
@@ -736,8 +931,8 @@ async def run_session(session_id: str, task: str) -> None:
             logger.exception("failed to synthesize step events for %s", session_id)
 
         if final:
-            await db.add_message(session_id, "assistant", str(final))
-            await _emit(session_id, "message", {"role": "assistant", "content": str(final)})
+            msg = await db.add_message(session_id, "assistant", str(final))
+            await _emit(session_id, "message", {"role": "assistant", "content": str(final), "id": msg["id"]})
 
         if step_count == 0 and not final:
             # Likely browser never became usable — surface clearly in UI
@@ -769,6 +964,13 @@ async def run_session(session_id: str, task: str) -> None:
         await _emit(session_id, "status", {"status": "failed"})
     finally:
         # Always drop the live agent first so a hung cleanup cannot block the queue.
+        from . import human_input as hitl
+
+        hitl.cancel(session_id)
+        try:
+            await db.update_session(session_id, hitl_pending=None)
+        except Exception:
+            pass
         _live.pop(session_id, None)
         stop_preview.set()
         if preview_task is not None:
@@ -785,9 +987,19 @@ async def run_session(session_id: str, task: str) -> None:
             pass
         # After preview frames are flushed — auto stitch into a playable GIF
         await _auto_recording_gif(session_id, sdir)
+        # Final sync: workspace + screenshots → Postgres (source of truth)
+        try:
+            await blob_store.sync_tree_to_session(session_id, workspace)
+            await blob_store.sync_tree_to_session(
+                session_id, screenshots, path_prefix="screenshots"
+            )
+        except Exception:
+            logger.warning("final session blob sync failed", exc_info=True)
 
 
 async def control_agent(session_id: str, action: str) -> bool:
+    from . import human_input as hitl
+
     agent = _live.get(session_id)
     try:
         if action == "stop" and not agent:
@@ -797,8 +1009,15 @@ async def control_agent(session_id: str, action: str) -> bool:
             sess = await db.get_session(session_id)
             if sess and sess.get("status") == "queued":
                 await cancel_queued(session_id)
-                await db.update_session(session_id, status="stopped")
+                hitl.cancel(session_id)
+                await db.update_session(session_id, hitl_pending=None, status="stopped")
                 await _emit(session_id, "status", {"status": "stopped", "message": "Removed from queue"})
+                return True
+            # Allow stop while waiting_for_input even if agent briefly missing from _live
+            if sess and sess.get("status") == "waiting_for_input":
+                hitl.cancel(session_id)
+                await db.update_session(session_id, hitl_pending=None, status="stopped")
+                await _emit(session_id, "status", {"status": "stopped"})
                 return True
             return False
 
@@ -820,7 +1039,8 @@ async def control_agent(session_id: str, action: str) -> bool:
                 agent.stop()
             elif hasattr(agent, "pause"):
                 agent.pause()
-            await db.update_session(session_id, status="stopped")
+            hitl.cancel(session_id)
+            await db.update_session(session_id, hitl_pending=None, status="stopped")
             await _emit(session_id, "status", {"status": "stopped"})
             return True
     except Exception as e:
@@ -833,14 +1053,15 @@ async def follow_up(session_id: str, content: str) -> None:
     from .chat_gate import browser_decision, general_chat_reply, is_local_attachment_task
 
     agent = _live.get(session_id)
-    await db.add_message(session_id, "user", content)
-    await _emit(session_id, "message", {"role": "user", "content": content})
+    user_msg = await db.add_message(session_id, "user", content)
+    await _emit(session_id, "message", {"role": "user", "content": content, "id": user_msg["id"]})
 
     from .llm_factory import effective_settings
 
     cfg = await effective_settings()
     session_row = await db.get_session(session_id) or {}
     _apply_session_llm(cfg, session_row)
+    await _apply_project_runtime(cfg, session_row)
     app_url = str(cfg.get("application_url") or "") or None
 
     # Chat-only follow-ups — greet / local files / log to Jira·Confluence; never open the browser.
@@ -874,9 +1095,13 @@ async def follow_up(session_id: str, content: str) -> None:
             )
             reply = await try_integration_from_chat(session_id, content)
             if reply is None:
+                from .console_intents import try_console_intent_from_chat
+
+                reply = await try_console_intent_from_chat(session_id, content)
+            if reply is None:
                 reply = general_chat_reply(content, application_url=app_url)
-        await db.add_message(session_id, "assistant", reply)
-        await _emit(session_id, "message", {"role": "assistant", "content": reply})
+        msg = await db.add_message(session_id, "assistant", reply)
+        await _emit(session_id, "message", {"role": "assistant", "content": reply, "id": msg["id"]})
         await db.update_session(session_id, status="completed")
         await _emit(session_id, "status", {"status": "completed", "message": f"Chat reply ({browser_reason})"})
         await _emit(session_id, "done", {"steps": 0, "chat_only": True, "browser_reason": browser_reason})
@@ -928,8 +1153,8 @@ async def follow_up(session_id: str, content: str) -> None:
             cfg=cfg,
         )
         if reply:
-            await db.add_message(session_id, "assistant", reply)
-            await _emit(session_id, "message", {"role": "assistant", "content": reply})
+            msg = await db.add_message(session_id, "assistant", reply)
+            await _emit(session_id, "message", {"role": "assistant", "content": reply, "id": msg["id"]})
             await db.update_session(session_id, status="completed")
             await _emit(
                 session_id,

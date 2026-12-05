@@ -14,6 +14,7 @@ type Props = {
   onOpenSession: (id: string) => void
   /** Optional: pass from App to avoid an extra fetch; otherwise loaded on open. */
   sessions?: Session[]
+  projectId?: string
 }
 
 function formatWhen(iso: string | null | undefined, locale: string) {
@@ -25,7 +26,12 @@ function formatWhen(iso: string | null | undefined, locale: string) {
   }
 }
 
-export default function ScheduledJobsPage({ settings, onOpenSession, sessions: sessionsProp }: Props) {
+export default function ScheduledJobsPage({
+  settings,
+  onOpenSession,
+  sessions: sessionsProp,
+  projectId,
+}: Props) {
   const { t, locale } = usePreferences()
   const [jobs, setJobs] = useState<ScheduledJob[]>([])
   const [sessions, setSessions] = useState<Session[]>(sessionsProp || [])
@@ -43,8 +49,12 @@ export default function ScheduledJobsPage({ settings, onOpenSession, sessions: s
   const refresh = useCallback(async () => {
     try {
       const [list, sess] = await Promise.all([
-        api.listScheduledJobs(),
-        sessionsProp ? Promise.resolve(sessionsProp) : api.listSessions(),
+        projectId
+          ? api.listScheduledJobs(projectId, 'agent')
+          : api.listScheduledJobs(undefined, 'agent'),
+        sessionsProp
+          ? Promise.resolve(sessionsProp)
+          : api.listSessions(projectId || undefined),
       ])
       setJobs(list)
       setSessions(sess)
@@ -54,7 +64,7 @@ export default function ScheduledJobsPage({ settings, onOpenSession, sessions: s
     } finally {
       setLoading(false)
     }
-  }, [sessionsProp, t])
+  }, [sessionsProp, projectId, t])
 
   useEffect(() => {
     if (sessionsProp) setSessions(sessionsProp)
@@ -67,7 +77,8 @@ export default function ScheduledJobsPage({ settings, onOpenSession, sessions: s
   }, [refresh])
 
   const onCreate = async (body: CreateScheduledJobBody) => {
-    await api.createScheduledJob(body)
+    if (!projectId) throw new Error(t('abSelectProjectFirst'))
+    await api.createScheduledJob({ ...body, project_id: projectId, job_type: 'agent' })
     setModalOpen(false)
     await refresh()
   }
@@ -107,7 +118,9 @@ export default function ScheduledJobsPage({ settings, onOpenSession, sessions: s
           <button
             type="button"
             onClick={() => setModalOpen(true)}
-            className="accent-fill text-sm font-semibold px-4 py-2 rounded-md flex-shrink-0"
+            disabled={!projectId}
+            title={!projectId ? t('abSelectProjectFirst') : undefined}
+            className="accent-fill text-sm font-semibold px-4 py-2 rounded-md flex-shrink-0 disabled:opacity-40"
           >
             {t('scheduleJobPlus')}
           </button>
@@ -251,7 +264,6 @@ export default function ScheduledJobsPage({ settings, onOpenSession, sessions: s
       {modalOpen && (
         <ScheduleJobModal
           defaultModel={settings?.llm_model || ''}
-          defaultProvider={settings?.llm_provider || 'local'}
           sessions={sessions}
           subtitle={t('scheduleModalSubtitle')}
           onClose={() => setModalOpen(false)}

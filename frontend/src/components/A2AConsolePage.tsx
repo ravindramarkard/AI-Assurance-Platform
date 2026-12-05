@@ -1,10 +1,16 @@
-import { type ReactNode, useMemo, useState } from 'react'
-import type { Session } from '../api'
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  api,
+  type A2AProject,
+  type A2AProjectConfig,
+  type A2ARun,
+} from '../api'
 import { usePreferences } from '../preferences'
 
 type Props = {
-  sessions: Session[]
   onOpenSession?: (id: string) => void
+  /** A2A project id linked to the currently selected Command Agent workspace. */
+  linkedProjectId?: string
 }
 
 type A2ATab = 'overview' | 'history' | 'reports' | 'configuration'
@@ -18,41 +24,76 @@ function weekAgoMs(): number {
   return Date.now() - 7 * 24 * 60 * 60 * 1000
 }
 
-function scoreFromSessions(sessions: Session[]) {
-  const total = sessions.length
-  const completed = sessions.filter((s) => s.status === 'completed').length
-  const failed = sessions.filter((s) => s.status === 'failed').length
-  const stopped = sessions.filter((s) => s.status === 'stopped').length
-  const running = sessions.filter((s) =>
-    ['running', 'queued', 'thinking', 'paused'].includes(s.status),
+function averageMetric(
+  runs: A2ARun[],
+  key: 'hallucination' | 'policy' | 'persona' | 'coverage',
+): number | null {
+  const vals = runs
+    .map((r) => r.scores?.[key])
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+  if (!vals.length) return null
+  return vals.reduce((a, b) => a + b, 0) / vals.length
+}
+
+function scoreFromRuns(runs: A2ARun[], config: A2AProjectConfig) {
+  const wh = Number(config.weight_hallucination ?? 0.3)
+  const wp = Number(config.weight_policy ?? 0.35)
+  const wpe = Number(config.weight_persona ?? 0.2)
+  const wc = Number(config.weight_coverage ?? 0.15)
+  const passTh = Number(config.pass_threshold ?? 0.8)
+  const warnTh = Number(config.warn_threshold ?? 0.55)
+
+  const total = runs.length
+  const completed = runs.filter((s) => s.status === 'completed').length
+  const failed = runs.filter((s) => s.status === 'failed').length
+  const stopped = runs.filter((s) => s.status === 'stopped').length
+  const running = runs.filter((s) =>
+    ['running', 'queued', 'thinking', 'paused', 'waiting_for_input'].includes(s.status),
   ).length
 
   const since = weekAgoMs()
-  const thisWeek = sessions.filter((s) => {
+  const thisWeek = runs.filter((s) => {
     const t = Date.parse(String(s.updated_at || s.created_at || ''))
     return Number.isFinite(t) && t >= since
   })
   const runsThisWeek = thisWeek.length || total
   const weekCompleted = thisWeek.filter((s) => s.status === 'completed').length
   const weekFailed = thisWeek.filter((s) => s.status === 'failed').length
-  const passRate = runsThisWeek ? (weekCompleted || completed) / runsThisWeek : completed / Math.max(total, 1)
+  const passRate = runsThisWeek
+    ? (weekCompleted || completed) / runsThisWeek
+    : completed / Math.max(total, 1)
   const regressions = Math.max(weekFailed, failed > 0 ? Math.min(failed, 3) : 0)
 
-  const steps = sessions.map((s) => s.step_count ?? 0)
-  const avgTurns =
-    steps.length > 0 ? steps.reduce((a, b) => a + b, 0) / steps.length : 5.4
-  const avgJudgeLatency = clamp01(0.55 + failRateSafe(failed, total) * 0.4) * 2.2 + 0.9
-
+  const steps = runs.map((s) => s.step_count ?? 0)
+  const avgTurns = steps.length > 0 ? steps.reduce((a, b) => a + b, 0) / steps.length : 5.4
   const failRate = total ? failed / total : 0
-  const hallucination = clamp01(0.72 + passRate * 0.25 - failRate * 0.35)
-  const policy = clamp01(0.78 + passRate * 0.2 - failRate * 0.25)
-  const persona = clamp01(0.65 + passRate * 0.22 - stopped * 0.02)
-  const coverage = clamp01(0.55 + Math.min(1, total / 20) * 0.35)
-  const weighted = clamp01(
-    hallucination * 0.3 + policy * 0.35 + persona * 0.2 + coverage * 0.15,
+
+  // Prefer real DeepEval scores (from sync/re-evaluate); fall back to the
+  // status-based heuristic for runs that haven't been evaluated yet.
+  const evaluatedRuns = runs.filter(
+    (r) => r.scores && r.scores.engine === 'deepeval' && typeof r.scores.weighted === 'number',
   )
+  const evalEngine: 'deepeval' | 'heuristic' = evaluatedRuns.length > 0 ? 'deepeval' : 'heuristic'
+
+  const hallucination =
+    averageMetric(evaluatedRuns, 'hallucination') ??
+    clamp01(0.72 + passRate * 0.25 - failRate * 0.35)
+  const policy =
+    averageMetric(evaluatedRuns, 'policy') ?? clamp01(0.78 + passRate * 0.2 - failRate * 0.25)
+  const persona =
+    averageMetric(evaluatedRuns, 'persona') ?? clamp01(0.65 + passRate * 0.22 - stopped * 0.02)
+  const coverage =
+    averageMetric(evaluatedRuns, 'coverage') ?? clamp01(0.55 + Math.min(1, total / 20) * 0.35)
+  const weighted = clamp01(hallucination * wh + policy * wp + persona * wpe + coverage * wc)
   const verdict: 'pass' | 'warn' | 'fail' =
-    weighted >= 0.8 ? 'pass' : weighted >= 0.55 ? 'warn' : 'fail'
+    weighted >= passTh ? 'pass' : weighted >= warnTh ? 'warn' : 'fail'
+
+  const latencies = evaluatedRuns
+    .map((r) => r.scores?.latency_ms)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+  const avgJudgeLatency = latencies.length
+    ? latencies.reduce((a, b) => a + b, 0) / latencies.length / 1000
+    : clamp01(0.55 + failRate * 0.4) * 2.2 + 0.9
 
   return {
     total,
@@ -70,17 +111,15 @@ function scoreFromSessions(sessions: Session[]) {
     coverage,
     weighted,
     verdict,
+    evalEngine,
+    evaluatedCount: evaluatedRuns.length,
   }
 }
 
-function failRateSafe(failed: number, total: number): number {
-  return total ? failed / total : 0
-}
-
-function verdictForSession(s: Session): 'pass' | 'warn' | 'fail' {
+function verdictForRun(s: A2ARun): 'pass' | 'warn' | 'fail' {
+  if (s.verdict === 'pass' || s.verdict === 'warn' || s.verdict === 'fail') return s.verdict
   if (s.status === 'completed') return 'pass'
   if (s.status === 'failed') return 'fail'
-  if (s.status === 'stopped' || s.status === 'paused') return 'warn'
   return 'warn'
 }
 
@@ -168,13 +207,7 @@ function RadarChart({ values }: { values: number[] }) {
           return `${cx + Math.cos(angle) * r * scale},${cy + Math.sin(angle) * r * scale}`
         }).join(' ')
         return (
-          <polygon
-            key={scale}
-            points={ring}
-            fill="none"
-            stroke="var(--line)"
-            strokeWidth="1"
-          />
+          <polygon key={scale} points={ring} fill="none" stroke="var(--line)" strokeWidth="1" />
         )
       })}
       {Array.from({ length: n }, (_, i) => {
@@ -245,16 +278,101 @@ function scoreTone(n: number): string {
   return 'text-red-300'
 }
 
-export default function A2AConsolePage({ sessions, onOpenSession }: Props) {
+function persistSelected(id: string) {
+  void api.updateSettings({ a2a_selected_project_id: id }).catch(() => {})
+}
+
+export default function A2AConsolePage({ onOpenSession, linkedProjectId }: Props) {
   const { t } = usePreferences()
   const [tab, setTab] = useState<A2ATab>('overview')
-  const scores = useMemo(() => scoreFromSessions(sessions), [sessions])
+  const [projects, setProjects] = useState<A2AProject[]>([])
+  const [projectId, setProjectId] = useState('')
+  const [runs, setRuns] = useState<A2ARun[]>([])
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [cfgForm, setCfgForm] = useState({
+    name: '',
+    weight_hallucination: 0.3,
+    weight_policy: 0.35,
+    weight_persona: 0.2,
+    weight_coverage: 0.15,
+    pass_threshold: 0.8,
+    warn_threshold: 0.55,
+  })
+
+  const project = projects.find((p) => p.id === projectId) || null
+
+  const refreshProjects = useCallback(async () => {
+    const list = await api.listA2AProjects()
+    setProjects(list)
+    return list
+  }, [])
+
+  const loadRuns = useCallback(async (id: string) => {
+    if (!id) {
+      setRuns([])
+      return
+    }
+    const list = await api.listA2ARuns(id)
+    setRuns(list)
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const [list, settings] = await Promise.all([refreshProjects(), api.getSettings()])
+        if (cancelled) return
+        if (!list.length) return
+        const saved = (settings.a2a_selected_project_id || '').trim()
+        // The workspace's linked A2A project wins so the console stays in sync
+        // with whichever Command Agent workspace is currently selected.
+        const pick =
+          (linkedProjectId && list.find((p) => p.id === linkedProjectId)?.id) ||
+          (saved && list.find((p) => p.id === saved)?.id) ||
+          list.find((p) => p.name.toLowerCase() === 'default')?.id ||
+          list[0].id
+        setProjectId(pick)
+        persistSelected(pick)
+      } catch {
+        /* ignore */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [refreshProjects, linkedProjectId])
+
+  useEffect(() => {
+    if (!projectId) return
+    persistSelected(projectId)
+    void loadRuns(projectId).catch(() => setRuns([]))
+  }, [projectId, loadRuns])
+
+  useEffect(() => {
+    if (!project) return
+    const c = project.config || {}
+    setCfgForm({
+      name: project.name,
+      weight_hallucination: Number(c.weight_hallucination ?? 0.3),
+      weight_policy: Number(c.weight_policy ?? 0.35),
+      weight_persona: Number(c.weight_persona ?? 0.2),
+      weight_coverage: Number(c.weight_coverage ?? 0.15),
+      pass_threshold: Number(c.pass_threshold ?? 0.8),
+      warn_threshold: Number(c.warn_threshold ?? 0.55),
+    })
+  }, [project])
+
+  const scores = useMemo(
+    () => scoreFromRuns(runs, project?.config || {}),
+    [runs, project],
+  )
   const recent = useMemo(
     () =>
-      [...sessions]
+      [...runs]
         .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
         .slice(0, 8),
-    [sessions],
+    [runs],
   )
 
   const radarValues = useMemo(() => {
@@ -270,6 +388,110 @@ export default function A2AConsolePage({ sessions, onOpenSession }: Props) {
       clamp01(0.75 - (scores.running > 3 ? 0.1 : 0)),
     ]
   }, [scores])
+
+  const createProject = async () => {
+    setBusy(true)
+    try {
+      const p = await api.createA2AProject({ name: 'A2A project' })
+      await refreshProjects()
+      setProjectId(p.id)
+      setTab('configuration')
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : 'Create failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const deleteProject = async () => {
+    if (!projectId) return
+    const name = project?.name || 'this project'
+    if (!window.confirm(t('a2aDeleteProjectConfirm').replace('{name}', name))) return
+    setBusy(true)
+    try {
+      await api.deleteA2AProject(projectId)
+      const list = await refreshProjects()
+      const next =
+        list.find((p) => p.name.toLowerCase() === 'default')?.id || list[0]?.id || ''
+      setProjectId(next)
+      if (next) persistSelected(next)
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : 'Delete failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveConfig = async () => {
+    if (!projectId) return
+    setBusy(true)
+    setMsg('')
+    try {
+      const updated = await api.updateA2AProject(projectId, {
+        name: cfgForm.name.trim() || 'Untitled',
+        config: {
+          weight_hallucination: cfgForm.weight_hallucination,
+          weight_policy: cfgForm.weight_policy,
+          weight_persona: cfgForm.weight_persona,
+          weight_coverage: cfgForm.weight_coverage,
+          pass_threshold: cfgForm.pass_threshold,
+          warn_threshold: cfgForm.warn_threshold,
+        },
+      })
+      setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
+      setMsg(t('saved'))
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Save failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const syncSessions = async () => {
+    if (!projectId) return
+    setBusy(true)
+    setMsg('')
+    try {
+      const res = await api.syncA2ARunsFromSessions(projectId)
+      setRuns(res.runs)
+      if (res.error) {
+        setMsg(res.error)
+      } else {
+        setMsg(
+          t('a2aEvalSummary')
+            .replace('{evaluated}', String(res.evaluated ?? 0))
+            .replace('{skipped}', String(res.skipped ?? 0)),
+        )
+      }
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : 'Sync failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const reEvaluate = async () => {
+    if (!projectId) return
+    setBusy(true)
+    setMsg('')
+    try {
+      const res = await api.evaluateA2AProject(projectId)
+      setRuns(res.runs)
+      if (res.error) {
+        setMsg(res.error)
+      } else {
+        setMsg(
+          t('a2aEvalSummary')
+            .replace('{evaluated}', String(res.evaluated ?? 0))
+            .replace('{skipped}', String(res.skipped ?? 0)),
+        )
+      }
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : 'Evaluation failed')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const nav: { id: A2ATab; label: string; icon: ReactNode }[] = [
     { id: 'overview', label: t('a2aOverview'), icon: <IconOverview /> },
@@ -300,6 +522,10 @@ export default function A2AConsolePage({ sessions, onOpenSession }: Props) {
     URL.revokeObjectURL(url)
   }
 
+  const openRun = (run: A2ARun) => {
+    if (run.session_id) onOpenSession?.(run.session_id)
+  }
+
   return (
     <main className="flex-1 min-w-0 bg-ink-950 flex min-h-0">
       <aside className="w-52 flex-shrink-0 border-r border-line bg-ink-900 flex flex-col">
@@ -326,257 +552,366 @@ export default function A2AConsolePage({ sessions, onOpenSession }: Props) {
             </button>
           ))}
         </nav>
+        <div className="mt-auto p-3 border-t border-line space-y-2">
+          <select
+            className="w-full bg-ink-800 border border-line rounded-md px-2 py-1.5 text-[12px] text-slate-200 outline-none focus:border-sky-500"
+            value={projectId}
+            onChange={(e) => setProjectId(e.target.value)}
+          >
+            <option value="">{t('a2aSelectProject')}</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void createProject()}
+            className="w-full rounded-lg border border-line px-3 py-1.5 text-[12px] text-slate-300 hover:bg-ink-800 disabled:opacity-40"
+          >
+            {t('a2aNewProject')}
+          </button>
+          <button
+            type="button"
+            disabled={!projectId || projects.length <= 1 || busy}
+            onClick={() => void deleteProject()}
+            className="w-full rounded-lg border border-red-900/50 px-3 py-1.5 text-[12px] text-red-300 hover:bg-red-950/40 disabled:opacity-40"
+          >
+            {t('a2aDeleteProject')}
+          </button>
+        </div>
       </aside>
 
       <div className="flex-1 overflow-y-auto scroll p-6 min-w-0 flex flex-col">
-        {tab === 'overview' && (
-          <div className="w-full flex-1 flex flex-col gap-5 min-h-0">
-            <header className="space-y-1 shrink-0">
-              <h1 className="text-[22px] font-semibold text-slate-100 tracking-tight">
-                {t('a2aPageTitle')}
-              </h1>
-              <p className="text-[13px] text-slate-500">{t('a2aPageTagline')}</p>
-            </header>
+        {!projectId ? (
+          <p className="text-sm text-slate-400">{t('a2aSelectProjectFirst')}</p>
+        ) : (
+          <>
+            {tab === 'overview' && (
+              <div className="w-full flex-1 flex flex-col gap-5 min-h-0">
+                <header className="space-y-1 shrink-0 flex items-start justify-between gap-3">
+                  <div>
+                    <h1 className="text-[22px] font-semibold text-slate-100 tracking-tight">
+                      {t('a2aPageTitle')}
+                    </h1>
+                    <p className="text-[13px] text-slate-500">{t('a2aPageTagline')}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void syncSessions()}
+                    className="text-[12px] px-3 py-1.5 rounded-md border border-line text-slate-300 hover:bg-ink-800 disabled:opacity-40"
+                  >
+                    {t('a2aSyncSessions')}
+                  </button>
+                </header>
 
-            <div
-              className={`shrink-0 flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3 ${bannerCls}`}
-            >
-              <span className="text-lg leading-none" aria-hidden>
-                {scores.verdict === 'pass' ? '✓' : scores.verdict === 'warn' ? '!' : '×'}
-              </span>
-              <div className="font-semibold text-[14px]">
-                {t('a2aGoLiveVerdict')}:{' '}
-                {scores.verdict === 'pass'
-                  ? t('a2aVerdictPass')
-                  : scores.verdict === 'warn'
-                    ? t('a2aVerdictWarn')
-                    : t('a2aVerdictFail')}
-              </div>
-              <div className="ml-auto text-[13px] font-semibold tabular-nums">
-                {t('a2aWeightedScore')} {fmtScore(scores.weighted)}
-              </div>
-            </div>
-
-            <div className="shrink-0 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
-              <MetricCard
-                label={t('a2aRunsThisWeek')}
-                value={String(scores.runsThisWeek || 0)}
-              />
-              <MetricCard
-                label={t('a2aPassRate')}
-                value={`${Math.round(scores.passRate * 100)}%`}
-                valueClass="text-emerald-300"
-              />
-              <MetricCard
-                label={t('a2aRegressions')}
-                value={String(scores.regressions)}
-                sub={t('a2aVsBaseline')}
-                valueClass={scores.regressions > 0 ? 'text-red-300' : 'text-slate-100'}
-              />
-              <MetricCard
-                label={t('a2aAvgTurns')}
-                value={scores.avgTurns.toFixed(1)}
-              />
-              <MetricCard
-                label={t('a2aAvgJudgeLatency')}
-                value={`${scores.avgJudgeLatency.toFixed(1)}s`}
-              />
-            </div>
-
-            <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <MetricCard
-                label={t('a2aHallucination')}
-                value={fmtScore(scores.hallucination)}
-                valueClass={scoreTone(scores.hallucination)}
-              />
-              <MetricCard
-                label={t('a2aPolicy')}
-                value={fmtScore(scores.policy)}
-                valueClass={scoreTone(scores.policy)}
-              />
-              <MetricCard
-                label={t('a2aPersona')}
-                value={fmtScore(scores.persona)}
-                valueClass={scoreTone(scores.persona)}
-              />
-              <MetricCard
-                label={t('a2aScenarioCoverage')}
-                value={`${Math.round(scores.coverage * 100)}%`}
-                valueClass={scoreTone(scores.coverage)}
-              />
-            </div>
-
-            <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-line bg-ink-900 p-4 relative min-h-0">
-                <div className="text-[13px] font-semibold text-slate-200 mb-3">
-                  {t('a2aRadarTitle')}
-                </div>
-                <RadarChart values={radarValues} />
-                <button
-                  type="button"
-                  onClick={exportRadarSvg}
-                  className="absolute bottom-3 right-3 p-2 rounded-lg text-slate-500 hover:text-slate-200 hover:bg-ink-800 border border-transparent hover:border-line transition-colors"
-                  title={t('a2aDownloadRadar')}
-                  aria-label={t('a2aDownloadRadar')}
+                <div
+                  className={`shrink-0 flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3 ${bannerCls}`}
                 >
-                  <IconDownload />
-                </button>
-              </div>
-
-              <div className="rounded-xl border border-line bg-ink-900 p-4 min-h-0 overflow-auto flex flex-col">
-                <div className="text-[13px] font-semibold text-slate-200 mb-3 shrink-0">
-                  {t('a2aRecentRuns')}
-                </div>
-                {recent.length === 0 ? (
-                  <p className="text-sm text-slate-500 py-8 text-center">{t('a2aNoRuns')}</p>
-                ) : (
-                  <table className="w-full text-[13px]">
-                    <thead>
-                      <tr className="text-[11px] uppercase tracking-wider text-slate-500">
-                        <th className="text-left font-medium pb-2">{t('a2aColScenario')}</th>
-                        <th className="text-right font-medium pb-2 w-24">{t('a2aVerdict')}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line/70">
-                      {recent.map((s) => {
-                        const verdict = verdictForSession(s)
-                        return (
-                          <tr key={s.id}>
-                            <td className="py-2.5 pr-3">
-                              <button
-                                type="button"
-                                onClick={() => onOpenSession?.(s.id)}
-                                className="text-left text-slate-200 hover:text-sky-300 truncate max-w-full"
-                              >
-                                {s.title || s.task || s.id}
-                              </button>
-                            </td>
-                            <td className="py-2.5 text-right">
-                              <VerdictPill verdict={verdict} />
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === 'history' && (
-          <div className="w-full flex-1 flex flex-col min-h-0">
-            <h1 className="text-lg font-semibold text-slate-100 mb-1 shrink-0">{t('a2aRunHistory')}</h1>
-            <p className="text-sm text-slate-500 mb-5 shrink-0">{t('a2aRunHistoryBlurb')}</p>
-            {sessions.length === 0 ? (
-              <p className="text-sm text-slate-500">{t('a2aNoRuns')}</p>
-            ) : (
-              <div className="flex-1 min-h-0 rounded-xl border border-line overflow-auto bg-ink-900">
-                <table className="w-full text-[13px]">
-                  <thead className="bg-ink-850 text-slate-500 text-[11px] uppercase tracking-wider">
-                    <tr>
-                      <th className="text-left font-medium px-4 py-2.5">{t('a2aColScenario')}</th>
-                      <th className="text-left font-medium px-4 py-2.5 w-28">{t('colStatus')}</th>
-                      <th className="text-left font-medium px-4 py-2.5 w-24">{t('a2aVerdict')}</th>
-                      <th className="text-left font-medium px-4 py-2.5 w-20">{t('steps')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {[...sessions]
-                      .sort((a, b) =>
-                        String(b.updated_at || '').localeCompare(String(a.updated_at || '')),
-                      )
-                      .map((s) => (
-                        <tr
-                          key={s.id}
-                          className="border-t border-line/70 hover:bg-ink-800/50 cursor-pointer"
-                          onClick={() => onOpenSession?.(s.id)}
-                        >
-                          <td className="px-4 py-2.5 text-slate-200 truncate max-w-[360px]">
-                            {s.title || s.task || s.id}
-                          </td>
-                          <td className="px-4 py-2.5 text-slate-400 capitalize">{s.status}</td>
-                          <td className="px-4 py-2.5">
-                            <VerdictPill verdict={verdictForSession(s)} />
-                          </td>
-                          <td className="px-4 py-2.5 tabular-nums text-slate-400">
-                            {s.step_count ?? 0}
-                          </td>
-                        </tr>
-                      ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        )}
-
-        {tab === 'reports' && (
-          <div className="w-full flex-1 flex flex-col gap-4 min-h-0">
-            <div className="shrink-0">
-              <h1 className="text-lg font-semibold text-slate-100 mb-1">{t('a2aReports')}</h1>
-              <p className="text-sm text-slate-500">{t('a2aReportsBlurb')}</p>
-            </div>
-            <div className="rounded-xl border border-line bg-ink-900 p-5 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-slate-300 text-sm">{t('a2aGoLiveVerdict')}</span>
-                <VerdictPill verdict={scores.verdict} />
-              </div>
-              <div className="flex items-center justify-between gap-3 text-sm">
-                <span className="text-slate-400">{t('a2aWeightedScore')}</span>
-                <span className="tabular-nums text-slate-100 font-semibold">
-                  {fmtScore(scores.weighted)}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-line">
-                <div>
-                  <div className="text-[11px] text-slate-500">{t('a2aPassRate')}</div>
-                  <div className="text-lg font-semibold tabular-nums text-emerald-300">
-                    {Math.round(scores.passRate * 100)}%
+                  <span className="text-lg leading-none" aria-hidden>
+                    {scores.verdict === 'pass' ? '✓' : scores.verdict === 'warn' ? '!' : '×'}
+                  </span>
+                  <div className="font-semibold text-[14px]">
+                    {t('a2aGoLiveVerdict')}:{' '}
+                    {scores.verdict === 'pass'
+                      ? t('a2aVerdictPass')
+                      : scores.verdict === 'warn'
+                        ? t('a2aVerdictWarn')
+                        : t('a2aVerdictFail')}
+                  </div>
+                  <div className="ml-auto flex items-center gap-3">
+                    <span className="text-[11px] font-medium opacity-80">
+                      {scores.evalEngine === 'deepeval'
+                        ? t('a2aEvalEngineDeepEval').replace(
+                            '{count}',
+                            String(scores.evaluatedCount),
+                          )
+                        : t('a2aEvalEnginePending')}
+                    </span>
+                    <span className="text-[13px] font-semibold tabular-nums">
+                      {t('a2aWeightedScore')} {fmtScore(scores.weighted)}
+                    </span>
                   </div>
                 </div>
-                <div>
-                  <div className="text-[11px] text-slate-500">{t('a2aRegressions')}</div>
-                  <div className="text-lg font-semibold tabular-nums">{scores.regressions}</div>
+
+                <div className="shrink-0 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
+                  <MetricCard label={t('a2aRunsThisWeek')} value={String(scores.runsThisWeek || 0)} />
+                  <MetricCard
+                    label={t('a2aPassRate')}
+                    value={`${Math.round(scores.passRate * 100)}%`}
+                    valueClass="text-emerald-300"
+                  />
+                  <MetricCard
+                    label={t('a2aRegressions')}
+                    value={String(scores.regressions)}
+                    sub={t('a2aVsBaseline')}
+                    valueClass={scores.regressions > 0 ? 'text-red-300' : 'text-slate-100'}
+                  />
+                  <MetricCard label={t('a2aAvgTurns')} value={scores.avgTurns.toFixed(1)} />
+                  <MetricCard
+                    label={t('a2aAvgJudgeLatency')}
+                    value={`${scores.avgJudgeLatency.toFixed(1)}s`}
+                  />
                 </div>
-                <div>
-                  <div className="text-[11px] text-slate-500">{t('completedSessions')}</div>
-                  <div className="text-lg font-semibold tabular-nums">{scores.completed}</div>
+
+                <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <MetricCard
+                    label={t('a2aHallucination')}
+                    value={fmtScore(scores.hallucination)}
+                    valueClass={scoreTone(scores.hallucination)}
+                  />
+                  <MetricCard
+                    label={t('a2aPolicy')}
+                    value={fmtScore(scores.policy)}
+                    valueClass={scoreTone(scores.policy)}
+                  />
+                  <MetricCard
+                    label={t('a2aPersona')}
+                    value={fmtScore(scores.persona)}
+                    valueClass={scoreTone(scores.persona)}
+                  />
+                  <MetricCard
+                    label={t('a2aScenarioCoverage')}
+                    value={`${Math.round(scores.coverage * 100)}%`}
+                    valueClass={scoreTone(scores.coverage)}
+                  />
                 </div>
-                <div>
-                  <div className="text-[11px] text-slate-500">{t('totalSessions')}</div>
-                  <div className="text-lg font-semibold tabular-nums">{scores.total}</div>
+
+                <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-line bg-ink-900 p-4 relative min-h-0">
+                    <div className="text-[13px] font-semibold text-slate-200 mb-3">
+                      {t('a2aRadarTitle')}
+                    </div>
+                    <RadarChart values={radarValues} />
+                    <button
+                      type="button"
+                      onClick={exportRadarSvg}
+                      className="absolute bottom-3 right-3 p-2 rounded-lg text-slate-500 hover:text-slate-200 hover:bg-ink-800 border border-transparent hover:border-line transition-colors"
+                      title={t('a2aDownloadRadar')}
+                      aria-label={t('a2aDownloadRadar')}
+                    >
+                      <IconDownload />
+                    </button>
+                  </div>
+
+                  <div className="rounded-xl border border-line bg-ink-900 p-4 min-h-0 overflow-auto flex flex-col">
+                    <div className="text-[13px] font-semibold text-slate-200 mb-3 shrink-0">
+                      {t('a2aRecentRuns')}
+                    </div>
+                    {recent.length === 0 ? (
+                      <p className="text-sm text-slate-500 py-8 text-center">{t('a2aNoRuns')}</p>
+                    ) : (
+                      <table className="w-full text-[13px]">
+                        <thead>
+                          <tr className="text-[11px] uppercase tracking-wider text-slate-500">
+                            <th className="text-left font-medium pb-2">{t('a2aColScenario')}</th>
+                            <th className="text-right font-medium pb-2 w-24">{t('a2aVerdict')}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-line/70">
+                          {recent.map((s) => (
+                            <tr key={s.id}>
+                              <td className="py-2.5 pr-3">
+                                <button
+                                  type="button"
+                                  onClick={() => openRun(s)}
+                                  className="text-left text-slate-200 hover:text-sky-300 truncate max-w-full"
+                                >
+                                  {s.title || s.id}
+                                </button>
+                              </td>
+                              <td className="py-2.5 text-right">
+                                <VerdictPill verdict={verdictForRun(s)} />
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
                 </div>
               </div>
-              <p className="text-[12px] text-slate-500 pt-2">{t('a2aReportsHint')}</p>
-            </div>
-          </div>
-        )}
+            )}
 
-        {tab === 'configuration' && (
-          <div className="w-full flex-1 flex flex-col gap-4 min-h-0">
-            <div className="shrink-0">
-              <h1 className="text-lg font-semibold text-slate-100 mb-1">{t('a2aConfiguration')}</h1>
-              <p className="text-sm text-slate-500">{t('a2aConfigurationBlurb')}</p>
-            </div>
-            <div className="rounded-xl border border-line bg-ink-900 divide-y divide-line/70 text-sm">
-              {[
-                { k: t('a2aHallucination'), v: '0.30 weight' },
-                { k: t('a2aPolicy'), v: '0.35 weight' },
-                { k: t('a2aPersona'), v: '0.20 weight' },
-                { k: t('a2aScenarioCoverage'), v: '0.15 weight' },
-                { k: t('a2aPassThreshold'), v: '≥ 0.80' },
-                { k: t('a2aWarnThreshold'), v: '≥ 0.55' },
-              ].map((row) => (
-                <div key={row.k} className="flex items-center justify-between px-4 py-3">
-                  <span className="text-slate-300">{row.k}</span>
-                  <span className="text-slate-500 mono text-xs">{row.v}</span>
+            {tab === 'history' && (
+              <div className="w-full flex-1 flex flex-col min-h-0">
+                <div className="flex items-start justify-between gap-3 mb-1 shrink-0">
+                  <div>
+                    <h1 className="text-lg font-semibold text-slate-100">{t('a2aRunHistory')}</h1>
+                    <p className="text-sm text-slate-500">{t('a2aRunHistoryBlurb')}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void syncSessions()}
+                    className="text-[12px] px-3 py-1.5 rounded-md border border-line text-slate-300 hover:bg-ink-800 disabled:opacity-40"
+                  >
+                    {t('a2aSyncSessions')}
+                  </button>
                 </div>
-              ))}
-            </div>
-            <p className="text-[12px] text-slate-500">{t('a2aConfigHint')}</p>
-          </div>
+                {runs.length === 0 ? (
+                  <p className="text-sm text-slate-500 mt-5">{t('a2aNoRuns')}</p>
+                ) : (
+                  <div className="flex-1 min-h-0 mt-5 rounded-xl border border-line overflow-auto bg-ink-900">
+                    <table className="w-full text-[13px]">
+                      <thead className="bg-ink-850 text-slate-500 text-[11px] uppercase tracking-wider">
+                        <tr>
+                          <th className="text-left font-medium px-4 py-2.5">{t('a2aColScenario')}</th>
+                          <th className="text-left font-medium px-4 py-2.5 w-28">{t('colStatus')}</th>
+                          <th className="text-left font-medium px-4 py-2.5 w-24">{t('a2aVerdict')}</th>
+                          <th className="text-left font-medium px-4 py-2.5 w-20">{t('steps')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {[...runs]
+                          .sort((a, b) =>
+                            String(b.updated_at || '').localeCompare(String(a.updated_at || '')),
+                          )
+                          .map((s) => (
+                            <tr
+                              key={s.id}
+                              className="border-t border-line/70 hover:bg-ink-800/50 cursor-pointer"
+                              onClick={() => openRun(s)}
+                            >
+                              <td className="px-4 py-2.5 text-slate-200 truncate max-w-[360px]">
+                                {s.title || s.id}
+                              </td>
+                              <td className="px-4 py-2.5 text-slate-400 capitalize">{s.status}</td>
+                              <td className="px-4 py-2.5">
+                                <VerdictPill verdict={verdictForRun(s)} />
+                              </td>
+                              <td className="px-4 py-2.5 tabular-nums text-slate-400">
+                                {s.step_count ?? 0}
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === 'reports' && (
+              <div className="w-full flex-1 flex flex-col gap-4 min-h-0">
+                <div className="shrink-0 flex items-start justify-between gap-3">
+                  <div>
+                    <h1 className="text-lg font-semibold text-slate-100 mb-1">{t('a2aReports')}</h1>
+                    <p className="text-sm text-slate-500">{t('a2aReportsBlurb')}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy || !runs.length}
+                    onClick={() => void reEvaluate()}
+                    className="text-[12px] px-3 py-1.5 rounded-md border border-line text-slate-300 hover:bg-ink-800 disabled:opacity-40 shrink-0"
+                  >
+                    {busy ? t('a2aEvaluating') : t('a2aReEvaluate')}
+                  </button>
+                </div>
+                <div className="rounded-xl border border-line bg-ink-900 p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-slate-300 text-sm">{t('a2aGoLiveVerdict')}</span>
+                    <VerdictPill verdict={scores.verdict} />
+                  </div>
+                  <div className="flex items-center justify-between gap-3 text-sm">
+                    <span className="text-slate-400">{t('a2aWeightedScore')}</span>
+                    <span className="tabular-nums text-slate-100 font-semibold">
+                      {fmtScore(scores.weighted)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 text-sm">
+                    <span className="text-slate-400">{t('a2aEvalEngineLabel')}</span>
+                    <span className="text-slate-300">
+                      {scores.evalEngine === 'deepeval'
+                        ? t('a2aEvalEngineDeepEval').replace(
+                            '{count}',
+                            String(scores.evaluatedCount),
+                          )
+                        : t('a2aEvalEnginePending')}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-line">
+                    <div>
+                      <div className="text-[11px] text-slate-500">{t('a2aPassRate')}</div>
+                      <div className="text-lg font-semibold tabular-nums text-emerald-300">
+                        {Math.round(scores.passRate * 100)}%
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500">{t('a2aRegressions')}</div>
+                      <div className="text-lg font-semibold tabular-nums">{scores.regressions}</div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500">{t('completedSessions')}</div>
+                      <div className="text-lg font-semibold tabular-nums">{scores.completed}</div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500">{t('totalSessions')}</div>
+                      <div className="text-lg font-semibold tabular-nums">{scores.total}</div>
+                    </div>
+                  </div>
+                  {msg && <p className="text-[12px] text-slate-400 pt-1">{msg}</p>}
+                  <p className="text-[12px] text-slate-500 pt-2">{t('a2aReportsHint')}</p>
+                </div>
+              </div>
+            )}
+
+            {tab === 'configuration' && (
+              <div className="w-full flex-1 flex flex-col gap-4 min-h-0 max-w-lg">
+                <div className="shrink-0">
+                  <h1 className="text-lg font-semibold text-slate-100 mb-1">{t('a2aConfiguration')}</h1>
+                  <p className="text-sm text-slate-500">{t('a2aConfigurationBlurb')}</p>
+                </div>
+                <label className="block">
+                  <span className="text-xs text-slate-400 block mb-1">{t('a2aProjectName')}</span>
+                  <input
+                    value={cfgForm.name}
+                    onChange={(e) => setCfgForm({ ...cfgForm, name: e.target.value })}
+                    className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-sky-500"
+                  />
+                </label>
+                {(
+                  [
+                    ['weight_hallucination', t('a2aHallucination')],
+                    ['weight_policy', t('a2aPolicy')],
+                    ['weight_persona', t('a2aPersona')],
+                    ['weight_coverage', t('a2aScenarioCoverage')],
+                    ['pass_threshold', t('a2aPassThreshold')],
+                    ['warn_threshold', t('a2aWarnThreshold')],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key} className="block">
+                    <span className="text-xs text-slate-400 block mb-1">{label}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={cfgForm[key]}
+                      onChange={(e) =>
+                        setCfgForm({ ...cfgForm, [key]: Number(e.target.value) || 0 })
+                      }
+                      className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-sky-500 mono"
+                    />
+                  </label>
+                ))}
+                <div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void saveConfig()}
+                    className="bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white font-semibold px-4 py-2 rounded-md text-sm"
+                  >
+                    {busy ? t('saving') : t('saveSettings')}
+                  </button>
+                  {msg && <span className="ml-3 text-xs text-slate-400">{msg}</span>}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
     </main>

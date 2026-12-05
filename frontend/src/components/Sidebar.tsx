@@ -1,12 +1,7 @@
 import { type ReactNode, useEffect, useRef } from 'react'
 import { usePreferences } from '../preferences'
 
-export type SidebarView =
-  | 'agentbrowser'
-  | 'a2a'
-  | 'redteam'
-  | 'apitest'
-  | 'settings'
+export type SidebarView = 'agentbrowser' | 'a2a' | 'redteam' | 'apitest' | 'qeagent'
 
 type Props = {
   view: SidebarView
@@ -57,14 +52,11 @@ function IconApiTest({ className = 'w-4 h-4' }: { className?: string }) {
   )
 }
 
-function IconSettings({ className = 'w-4 h-4' }: { className?: string }) {
+function IconQeAgent({ className = 'w-4 h-4' }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-      <circle cx="12" cy="12" r="3" />
-      <path
-        d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4l1.4-1.4M17 7l1.4-1.4"
-        strokeLinecap="round"
-      />
+      <path d="M9 11l2 2 4-4" strokeLinecap="round" strokeLinejoin="round" />
+      <rect x="4" y="4" width="16" height="16" rx="2" />
     </svg>
   )
 }
@@ -166,6 +158,18 @@ export default function Sidebar({
           },
         ]
       : []),
+    ...(consoles.qeagent
+      ? [
+          {
+            id: 'qeagent' as const,
+            label: t('navQeAgent'),
+            title: t('qeConsole'),
+            icon: <IconQeAgent />,
+            onClick: () => selectView('qeagent'),
+            active: view === 'qeagent',
+          },
+        ]
+      : []),
   ]
 
   /* Collapsed: thin hover edge — page stays 2-panel (secondary + main) */
@@ -206,18 +210,6 @@ export default function Sidebar({
             <span className="flex-1 truncate">{item.label}</span>
           </button>
         ))}
-        <button
-          type="button"
-          onClick={() => selectView('settings')}
-          className={`relative w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-lg cursor-pointer transition-colors font-medium ${
-            view === 'settings' ? 'active-nav bg-bu-500/10 text-bu-400' : 'text-slate-300 hover:bg-ink-800'
-          }`}
-        >
-          <span className={view === 'settings' ? 'text-bu-400' : 'text-slate-400'}>
-            <IconSettings />
-          </span>
-          <span>{t('settings')}</span>
-        </button>
       </nav>
 
       <div className="flex-1" />

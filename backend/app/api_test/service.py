@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .. import db
+from .. import blob_store, db
 from ..config import settings
 from ..ws import bus
 from .allure_report import write_allure_results, write_html_report
@@ -1099,10 +1099,18 @@ async def _run_job(
             spectrum_counts=summary.get("spectrum") or {},
             insights=insights,
         )
+        # Persist full report tree in Postgres (source of truth for serving)
+        try:
+            await blob_store.sync_tree_to_api_run(project_id, run_id, report_dir)
+        except Exception:
+            logger.exception("Failed to sync API report blobs for run %s", run_id)
         summary["report_dir"] = str(report_dir)
+        # Logical path inside api_run_blobs (also keep absolute for older clients)
+        summary["report_html_path"] = "allure-report/index.html"
         summary["report_html"] = str(html)
         summary["allure_results"] = str(report_dir / "allure-results")
         summary["insights_json"] = str(report_dir / "allure-report" / "insights.json")
+        summary["report_stored_in"] = "postgres"
 
         await db.update_api_run(
             run_id,
@@ -1558,14 +1566,19 @@ async def get_run_report(run_id: str) -> dict[str, Any]:
             summary = {**summary, "insights": insights}
     except Exception:
         insights = summary.get("insights") or {}
+    logical = summary.get("report_html_path") or "allure-report/index.html"
+    blob = await blob_store.get_api_run_blob(run_id, logical)
+    has_pg = bool(blob)
     return {
         "run_id": run_id,
         "status": run.get("status"),
         "summary": summary,
         "insights": insights if isinstance(insights, dict) else {},
         "report_html": summary.get("report_html"),
+        "report_html_path": logical if has_pg else summary.get("report_html"),
         "allure_results": summary.get("allure_results"),
         "report_dir": summary.get("report_dir"),
+        "report_stored_in": "postgres" if has_pg else summary.get("report_stored_in"),
     }
 
 

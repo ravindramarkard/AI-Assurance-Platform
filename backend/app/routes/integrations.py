@@ -8,13 +8,15 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 
-from .. import atlassian, db
+from .. import atlassian, db, gitlab
 from ..llm_factory import effective_settings
 from ..models import (
     ConfluencePageRequest,
+    GitLabIssueRequest,
     IntegrationTestRequest,
     JiraIssueRequest,
 )
+from ..project_integrations import merged_integration_settings, project_id_for_session
 
 logger = logging.getLogger(__name__)
 
@@ -23,47 +25,113 @@ router = APIRouter(prefix="/api/integrations", tags=["integrations"])
 Deployment = Literal["server", "cloud"]
 
 
+def _norm_auth_type(raw: object) -> str:
+    v = str(raw or "password").strip().lower()
+    return "pat" if v == "pat" else "password"
+
+
 def _cfg(s: dict) -> dict[str, str]:
     dep = str(s.get("atlassian_deployment") or "server").strip().lower()
     if dep not in ("server", "cloud"):
         dep = "server"
     return {
         "atlassian_deployment": dep,
+        "jira_auth_type": _norm_auth_type(s.get("jira_auth_type")),
         "jira_base_url": str(s.get("jira_base_url") or "").strip(),
         "jira_email": str(s.get("jira_email") or "").strip(),
         "jira_api_token": str(s.get("jira_api_token") or "").strip(),
         "jira_project_key": str(s.get("jira_project_key") or "").strip(),
+        "confluence_auth_type": _norm_auth_type(s.get("confluence_auth_type")),
         "confluence_base_url": str(
             s.get("confluence_base_url") or s.get("jira_base_url") or ""
         ).strip(),
+        "confluence_email": str(s.get("confluence_email") or "").strip(),
+        "confluence_api_token": str(s.get("confluence_api_token") or "").strip(),
         "confluence_space_key": str(s.get("confluence_space_key") or "").strip(),
+        "gitlab_base_url": str(s.get("gitlab_base_url") or "").strip(),
+        "gitlab_access_token": str(s.get("gitlab_access_token") or "").strip(),
+        "gitlab_project_id": str(s.get("gitlab_project_id") or "").strip(),
     }
+
+
+def _gitlab_ready(s: dict[str, str]) -> bool:
+    return bool(s.get("gitlab_base_url") and s.get("gitlab_access_token") and s.get("gitlab_project_id"))
+
+
+async def _resolve_project_id(
+    explicit: str | None, session_id: str | None = None
+) -> str | None:
+    pid = str(explicit or "").strip()
+    if pid:
+        return pid
+    return await project_id_for_session(session_id)
 
 
 def _deployment(s: dict[str, str]) -> Deployment:
     return "cloud" if s["atlassian_deployment"] == "cloud" else "server"
 
 
-def _auth_ready(s: dict[str, str]) -> bool:
-    if not s["jira_api_token"]:
+def _product_auth_ready(
+    s: dict[str, str],
+    *,
+    token_key: str,
+    email_key: str,
+    auth_type_key: str,
+) -> bool:
+    if not s.get(token_key):
         return False
-    # Cloud needs email; Server needs username unless using Bearer PAT alone
     if _deployment(s) == "cloud":
-        return bool(s["jira_email"])
-    return True
+        return bool(s.get(email_key))
+    if s.get(auth_type_key) == "pat":
+        return True
+    return bool(s.get(email_key))
+
+
+def _jira_auth_ready(s: dict[str, str]) -> bool:
+    return _product_auth_ready(
+        s, token_key="jira_api_token", email_key="jira_email", auth_type_key="jira_auth_type"
+    )
+
+
+def _confluence_auth_ready(s: dict[str, str]) -> bool:
+    return _product_auth_ready(
+        s,
+        token_key="confluence_api_token",
+        email_key="confluence_email",
+        auth_type_key="confluence_auth_type",
+    )
+
+
+def _jira_auth_user(s: dict[str, str]) -> str:
+    return atlassian.resolve_auth_username(s)
+
+
+def _confluence_auth_user(s: dict[str, str]) -> str:
+    return atlassian.resolve_confluence_auth_username(s)
+
+
+# Back-compat aliases used by tests
+def _auth_ready(s: dict[str, str]) -> bool:
+    return _jira_auth_ready(s)
+
+
+def _auth_user(s: dict[str, str]) -> str:
+    return _jira_auth_user(s)
 
 
 @router.get("/status")
-async def integration_status():
+async def integration_status(project_id: str | None = None):
     from .. import keycloak
 
-    raw = await effective_settings()
+    raw = await merged_integration_settings(project_id)
     s = _cfg(raw)
     jira_ready = bool(
-        s["jira_base_url"] and s["jira_project_key"] and _auth_ready(s)
+        s["jira_base_url"] and s["jira_project_key"] and _jira_auth_ready(s)
     )
     conf_ready = bool(
-        s["confluence_base_url"] and s["confluence_space_key"] and _auth_ready(s)
+        s["confluence_base_url"]
+        and s["confluence_space_key"]
+        and _confluence_auth_ready(s)
     )
     return {
         "deployment": s["atlassian_deployment"],
@@ -86,6 +154,11 @@ async def integration_status():
             "client_id": str(raw.get("keycloak_client_id") or "") or None,
             "username": str(raw.get("keycloak_username") or "") or None,
         },
+        "gitlab": {
+            "configured": _gitlab_ready(s),
+            "base_url": s["gitlab_base_url"] or None,
+            "project_id": s["gitlab_project_id"] or None,
+        },
     }
 
 
@@ -103,26 +176,48 @@ async def test_connection(body: IntegrationTestRequest):
             logger.exception("keycloak test failed")
             raise HTTPException(502, str(e)) from e
 
-    s = _cfg(await effective_settings())
-    if not _auth_ready(s):
-        raise HTTPException(
-            400,
-            "Set username + password/PAT (Server) or email + API token (Cloud) in Settings",
-        )
+    pid = await _resolve_project_id(body.project_id)
+    s = _cfg(await merged_integration_settings(pid))
     dep = _deployment(s)
     try:
+        if body.service == "gitlab":
+            if not s["gitlab_base_url"] or not s["gitlab_access_token"]:
+                raise HTTPException(
+                    400,
+                    "Set GitLab base URL and access token in Project → Configuration → Integrations",
+                )
+            result = await gitlab.test_gitlab(s["gitlab_base_url"], s["gitlab_access_token"])
+            projects = result.get("projects") or []
+            return {
+                "ok": True,
+                "display_name": result.get("display_name"),
+                "projects": [{"key": p["id"], "name": p["name"]} for p in projects],
+            }
         if body.service == "jira":
+            if not _jira_auth_ready(s):
+                raise HTTPException(
+                    400,
+                    "Set Jira username + password/PAT (Server) or email + API token (Cloud) in Project → Configuration → Integrations",
+                )
             base = s["jira_base_url"]
             if not base:
-                raise HTTPException(400, "Set Jira base URL in Settings")
+                raise HTTPException(400, "Set Jira base URL in Project → Configuration → Integrations")
             return await atlassian.test_jira(
-                base, s["jira_email"], s["jira_api_token"], deployment=dep
+                base, _jira_auth_user(s), s["jira_api_token"], deployment=dep
+            )
+        if not _confluence_auth_ready(s):
+            raise HTTPException(
+                400,
+                "Set Confluence username + password/PAT (Server) or email + API token (Cloud) in Project → Configuration → Integrations",
             )
         base = s["confluence_base_url"]
         if not base:
-            raise HTTPException(400, "Set Confluence / Jira site URL in Settings")
+            raise HTTPException(400, "Set Confluence base URL in Project → Configuration → Integrations")
         return await atlassian.test_confluence(
-            base, s["jira_email"], s["jira_api_token"], deployment=dep
+            base,
+            _confluence_auth_user(s),
+            s["confluence_api_token"],
+            deployment=dep,
         )
     except HTTPException:
         raise
@@ -133,11 +228,12 @@ async def test_connection(body: IntegrationTestRequest):
 
 @router.post("/jira/issues")
 async def create_jira_issue(body: JiraIssueRequest):
-    s = _cfg(await effective_settings())
-    if not (s["jira_base_url"] and s["jira_api_token"] and _auth_ready(s)):
+    pid = await _resolve_project_id(body.agent_project_id, body.session_id)
+    s = _cfg(await merged_integration_settings(pid))
+    if not (s["jira_base_url"] and s["jira_api_token"] and _jira_auth_ready(s)):
         raise HTTPException(
             400,
-            "Configure Jira in Settings (URL, username, password/PAT, project key)",
+            "Configure Jira in Project → Configuration → Integrations",
         )
     project = (body.project_key or s["jira_project_key"] or "").strip()
     if not project:
@@ -168,7 +264,7 @@ async def create_jira_issue(body: JiraIssueRequest):
     try:
         result = await atlassian.create_jira_issue(
             base_url=s["jira_base_url"],
-            username=s["jira_email"],
+            username=_jira_auth_user(s),
             token=s["jira_api_token"],
             project_key=project,
             summary=body.summary,
@@ -196,11 +292,16 @@ async def create_jira_issue(body: JiraIssueRequest):
 
 @router.post("/confluence/pages")
 async def create_confluence_page(body: ConfluencePageRequest):
-    s = _cfg(await effective_settings())
-    if not (s["confluence_base_url"] and s["jira_api_token"] and _auth_ready(s)):
+    pid = await _resolve_project_id(body.agent_project_id, body.session_id)
+    s = _cfg(await merged_integration_settings(pid))
+    if not (
+        s["confluence_base_url"]
+        and s["confluence_api_token"]
+        and _confluence_auth_ready(s)
+    ):
         raise HTTPException(
             400,
-            "Configure Confluence in Settings (URL, username, password/PAT, space key)",
+            "Configure Confluence in Project → Configuration → Integrations",
         )
     space = (body.space_key or s["confluence_space_key"] or "").strip()
     if not space:
@@ -227,8 +328,8 @@ async def create_confluence_page(body: ConfluencePageRequest):
     try:
         result = await atlassian.create_confluence_page(
             base_url=s["confluence_base_url"],
-            username=s["jira_email"],
-            token=s["jira_api_token"],
+            username=_confluence_auth_user(s),
+            token=s["confluence_api_token"],
             space_key=space,
             title=body.title,
             body_storage=content_html or f"<p>{html.escape(body.title)}</p>",
@@ -248,4 +349,65 @@ async def create_confluence_page(body: ConfluencePageRequest):
         return result
     except Exception as e:
         logger.exception("create confluence page failed")
+        raise HTTPException(502, str(e)) from e
+
+
+@router.post("/gitlab/issues")
+async def create_gitlab_issue(body: GitLabIssueRequest):
+    pid = await _resolve_project_id(body.agent_project_id, body.session_id)
+    s = _cfg(await merged_integration_settings(pid))
+    if not _gitlab_ready(s) and not (
+        s.get("gitlab_base_url") and s.get("gitlab_access_token")
+    ):
+        raise HTTPException(
+            400,
+            "Configure GitLab in Project → Configuration → Integrations",
+        )
+    gl_project = (body.gitlab_project_id or s["gitlab_project_id"] or "").strip()
+    if not gl_project:
+        raise HTTPException(400, "GitLab project id is required")
+
+    description = body.description.strip()
+    if body.session_id:
+        sess = await db.get_session(body.session_id)
+        msgs = await db.list_messages(body.session_id)
+        bits = [description] if description else []
+        if sess:
+            bits.append(f"Session: {sess.get('title') or sess.get('id')}")
+            bits.append(f"Task: {sess.get('task') or ''}")
+            if sess.get("current_url"):
+                bits.append(f"URL: {sess['current_url']}")
+            if sess.get("error"):
+                bits.append(f"Error: {sess['error']}")
+        if msgs:
+            bits.append("--- Chat ---")
+            for m in msgs[-12:]:
+                role = m.get("role") or "?"
+                content = (m.get("content") or "").strip()
+                if content:
+                    bits.append(f"{role}: {content[:1200]}")
+        description = "\n\n".join(bits)
+
+    try:
+        result = await gitlab.create_issue(
+            base_url=s["gitlab_base_url"],
+            token=s["gitlab_access_token"],
+            project_id=gl_project,
+            title=body.title,
+            description=description,
+        )
+        if body.session_id:
+            await db.add_message(
+                body.session_id,
+                "assistant",
+                f"Logged GitLab issue **{result.get('iid') or result.get('id')}**: {result['url']}",
+            )
+            await db.add_event(
+                body.session_id,
+                "integration",
+                {"service": "gitlab", **result},
+            )
+        return result
+    except Exception as e:
+        logger.exception("create gitlab issue failed")
         raise HTTPException(502, str(e)) from e

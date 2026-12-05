@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     llm_base_url: str = "http://localhost:1234/v1"
     llm_api_key: str = "lm-studio"
     llm_model: str = "local-model"
+    llm_vision_mode: Literal["auto", "on", "off"] = "auto"
+    llm_temperature: float = 0.1
 
     browser_use_api_key: str = ""
     openai_api_key: str = ""
@@ -36,6 +38,8 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8742
     max_concurrent_agents: int = 2
+    # Postgres DSN (Compose default: postgresql://aia:aia@127.0.0.1:5432/aia)
+    database_url: str = "postgresql://aia:aia@127.0.0.1:5432/aia"
     data_dir: Path = ROOT / "data"
     headless: bool = True
     # chromium = Playwright Chrome-for-Testing / headless-shell
@@ -61,11 +65,15 @@ class Settings(BaseSettings):
 
     # Atlassian — server/Data Center (default) or cloud
     atlassian_deployment: Literal["server", "cloud"] = "server"
+    jira_auth_type: Literal["password", "pat"] = "password"
     jira_base_url: str = ""
-    jira_email: str = ""  # username (Server) or email (Cloud)
-    jira_api_token: str = ""  # password / PAT (Server) or API token (Cloud)
+    jira_email: str = ""  # username (Server password mode) or email (Cloud)
+    jira_api_token: str = ""  # password (Server) / PAT (Server) / API token (Cloud)
     jira_project_key: str = ""
+    confluence_auth_type: Literal["password", "pat"] = "password"
     confluence_base_url: str = ""
+    confluence_email: str = ""  # username (Server password) or email (Cloud)
+    confluence_api_token: str = ""
     confluence_space_key: str = ""
 
     # Keycloak — SSO login for Application URL (browser form + optional token test)

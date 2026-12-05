@@ -66,3 +66,11 @@ export function connectApiRunWs(
 ): () => void {
   return connectWs(`/ws/api-runs/${runId}`, onEvent, onStatus)
 }
+
+export function connectQeRunWs(
+  runId: string,
+  onEvent: (ev: Event) => void,
+  onStatus?: (connected: boolean) => void,
+): () => void {
+  return connectWs(`/ws/qe-runs/${runId}`, onEvent, onStatus)
+}

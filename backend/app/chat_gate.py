@@ -82,9 +82,11 @@ _CAPABILITY = re.compile(
     r"("
     r"\bhow (can|do|would) you help\b|"
     r"\bwhat can you (do|help)\b|"
+    r"\bwhat can i (do|ask|use)\b|"
     r"\bhow (can|do) i use (you|this)\b|"
     r"\bwho are you\b|"
     r"\bwhat are you\b|"
+    r"\bwhat\b.{0,25}\b(tools|features|commands|capabilities|actions)\b|"
     r"^help[\s?!.]*$"
     r")",
     re.IGNORECASE,
@@ -243,9 +245,13 @@ def is_chat_only(task: str) -> bool:
     if not text:
         return True
 
+    from .console_intents import is_console_intent_chat
     from .integration_actions import is_integration_chat
 
     if is_integration_chat(text):
+        return True
+
+    if is_console_intent_chat(text):
         return True
 
     if is_local_attachment_task(task):
@@ -300,6 +306,14 @@ def browser_decision(task: str) -> tuple[bool, str]:
     return False, "no web intent"
 
 
+_WORKSPACE_ACTIONS_HINT = (
+    'For this workspace, I can also: "run API regression" / "show last API report" / '
+    '"run endpoint GET /pets", "run agent regression" / "A2A go-live status", and '
+    '"red team status" / "show bypasses" — routed to this workspace\'s linked API Test, '
+    "A2A, and Red Team projects (no browser needed)."
+)
+
+
 def general_chat_reply(task: str, *, application_url: str | None = None) -> str:
     text = normalize_task(task).lower()
     app = (application_url or "").strip()
@@ -323,10 +337,12 @@ def general_chat_reply(task: str, *, application_url: str | None = None) -> str:
             + ' For example: "go to example.com and list the navigation links" or '
             + '"get the latest AED to INR exchange rate". '
             + 'For an attached CSV, ask "describe this file" — no browser is required. '
-            + "You can also ask me to log work to Jira once Atlassian is configured in Settings."
+            + _WORKSPACE_ACTIONS_HINT
+            + " You can also ask me to log work to Jira once Atlassian is configured in Settings."
         )
     return (
         "Please describe a web task"
         + (f" (default site: {app})" if app else "")
-        + ", or attach a file and ask me to review it. I will not open the browser until then."
+        + ", or attach a file and ask me to review it. I will not open the browser until then. "
+        + _WORKSPACE_ACTIONS_HINT
     )

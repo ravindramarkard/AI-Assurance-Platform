@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: aia-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aia
+      POSTGRES_PASSWORD: aia
+      POSTGRES_DB: aia
+    ports:
+      - "5432:5432"
+    volumes:
+      - aia_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aia -d aia"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  aia_pgdata:

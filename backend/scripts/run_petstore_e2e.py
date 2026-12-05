@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 
 from app import db  # noqa: E402
 from app.api_test import service  # noqa: E402
+from app.config import settings  # noqa: E402
 
 PETSTORE_URL = "https://petstore.swagger.io/v2/swagger.json"
 BASE_URL = "https://petstore.swagger.io/v2"
@@ -85,7 +86,7 @@ async def main() -> int:
 
     print(f"report_html={report_html}")
     # copy a stable convenience path
-    stable = Path(db.DB_PATH).parent / "api_test_reports" / "latest"
+    stable = Path(settings.data_dir) / "api_test_reports" / "latest"
     if report_html:
         stable.mkdir(parents=True, exist_ok=True)
         src = Path(report_html)

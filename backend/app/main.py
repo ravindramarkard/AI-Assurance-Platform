@@ -11,10 +11,14 @@ from . import db
 from .config import settings
 from .queue import start_workers, stop_workers
 from .routes import (
+    a2a_projects,
+    agent_projects,
     api_test,
     browsers,
     files,
     integrations,
+    qe_agent,
+    redteam_projects,
     scheduled_jobs,
     sessions,
     settings as settings_routes,
@@ -28,13 +32,21 @@ logger = logging.getLogger("bu_local")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await db.init_db()
+    try:
+        await db.init_db()
+        from .settings_seed import seed_app_settings
+
+        await seed_app_settings()
+    except Exception:
+        logger.exception("Failed to initialize Postgres — check DATABASE_URL / docker compose")
+        raise
     await start_workers()
     await start_scheduler()
-    logger.info("bu_local ready — data=%s", settings.data_dir)
+    logger.info("bu_local ready — data=%s database=postgres", settings.data_dir)
     yield
     await stop_scheduler()
     await stop_workers()
+    await db.close_pool()
 
 
 app = FastAPI(title="AI Assurance Platform", version="0.1.0", lifespan=lifespan)
@@ -54,6 +66,10 @@ app.include_router(browsers.router)
 app.include_router(scheduled_jobs.router)
 app.include_router(integrations.router)
 app.include_router(api_test.router)
+app.include_router(agent_projects.router)
+app.include_router(a2a_projects.router)
+app.include_router(redteam_projects.router)
+app.include_router(qe_agent.router)
 
 
 @app.get("/api/health")
@@ -93,6 +109,26 @@ async def api_run_ws(websocket: WebSocket, run_id: str):
     await bus.subscribe(channel, websocket)
     try:
         events = await db.list_api_run_events(run_id)
+        for ev in events:
+            await websocket.send_json(ev)
+        await websocket.send_json({"type": "ready", "payload": {"run_id": run_id}})
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        await bus.unsubscribe(channel, websocket)
+
+
+@app.websocket("/ws/qe-runs/{run_id}")
+async def qe_run_ws(websocket: WebSocket, run_id: str):
+    channel = f"qe_run:{run_id}"
+    await websocket.accept()
+    await bus.subscribe(channel, websocket)
+    try:
+        events = await db.list_qe_run_events(run_id)
         for ev in events:
             await websocket.send_json(ev)
         await websocket.send_json({"type": "ready", "payload": {"run_id": run_id}})

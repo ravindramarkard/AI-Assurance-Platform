@@ -1,12 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, type CreateScheduledJobBody, type Event, type Message, type Session } from '../api'
-import { looksLikeGeneralChat } from '../chatGate'
+import {
+  api,
+  type CreateScheduledJobBody,
+  type Event,
+  type HitlPending,
+  type Message,
+  type Session,
+} from '../api'
 import { suggestFollowUps } from '../followUpPrompts'
 import { usePreferences } from '../preferences'
+import { thoughtCopyText } from '../thoughtCopyText'
+import CopyIconButton from './CopyIconButton'
+import HumanInputBanner from './HumanInputBanner'
 import ScheduleJobModal from './ScheduleJobModal'
 import LogIssueModal from './LogIssueModal'
 import MessageActions from './MessageActions'
 import VoiceInputButton from './VoiceInputButton'
+import type { ExportPreview } from '../messageExport'
 
 type Props = {
   session: Session | null
@@ -19,6 +29,10 @@ type Props = {
   /** Delete current session and leave the workspace */
   onClearSession?: () => void
   onOpenFile?: (path: string) => void
+  /** Preview HTML/PDF export in the right panel */
+  onPreviewExport: (preview: ExportPreview) => void
+  /** Return to Agent Sessions history list */
+  onBackToSessions?: () => void
   onScheduled?: () => void
   onOpenScheduled?: () => void
 }
@@ -306,6 +320,35 @@ function firstUrlInText(text: string): string | undefined {
   return m?.[0]
 }
 
+function parseHitlPending(session: Session | null, events: Event[]): HitlPending | null {
+  if (!session || session.status !== 'waiting_for_input') return null
+  const raw = session.hitl_pending
+  if (raw && typeof raw === 'object' && raw.request_id && raw.prompt) return raw as HitlPending
+  if (typeof raw === 'string') {
+    try {
+      const p = JSON.parse(raw) as HitlPending
+      if (p?.request_id && p?.prompt) return p
+    } catch {
+      /* ignore */
+    }
+  }
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]
+    if (e.type === 'human_input_required' && e.payload?.prompt) {
+      return {
+        request_id: String(e.payload.request_id || ''),
+        prompt: String(e.payload.prompt),
+        input_type: String(e.payload.input_type || 'text'),
+      }
+    }
+  }
+  return {
+    request_id: '',
+    prompt: 'Human input required',
+    input_type: 'text',
+  }
+}
+
 export default function ChatPanel({
   session,
   sessions = [],
@@ -316,6 +359,8 @@ export default function ChatPanel({
   onControl,
   onClearSession,
   onOpenFile,
+  onPreviewExport,
+  onBackToSessions,
   onScheduled,
   onOpenScheduled,
 }: Props) {
@@ -331,6 +376,7 @@ export default function ChatPanel({
   const [scheduleToast, setScheduleToast] = useState<string | null>(null)
   const [dismissedFollowUps, setDismissedFollowUps] = useState(false)
   const [stickToBottom, setStickToBottom] = useState(true)
+  const [submittingHitl, setSubmittingHitl] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickToBottomRef = useRef(true)
@@ -363,7 +409,8 @@ export default function ChatPanel({
       session.status === 'running' ||
       session.status === 'queued' ||
       session.status === 'paused' ||
-      session.status === 'thinking'
+      session.status === 'thinking' ||
+      session.status === 'waiting_for_input'
     ) {
       onControl('stop')
     }
@@ -384,7 +431,9 @@ export default function ChatPanel({
   const thinking =
     session?.status === 'running' ||
     session?.status === 'queued' ||
-    session?.status === 'paused'
+    session?.status === 'paused' ||
+    session?.status === 'waiting_for_input' ||
+    session?.status === 'thinking'
 
   const followUps = useMemo(() => {
     if (!session || thinking || dismissedFollowUps) return []
@@ -550,9 +599,23 @@ export default function ChatPanel({
     )
   }
 
+  const hitlPending = parseHitlPending(session, events)
+  const waitingForInput = session.status === 'waiting_for_input'
+
   return (
     <main className="flex-1 flex flex-col min-w-0 bg-ink-900">
       <div className="h-12 border-b border-line flex items-center px-4 gap-3 flex-shrink-0">
+        {onBackToSessions && (
+          <button
+            type="button"
+            onClick={onBackToSessions}
+            className="flex items-center gap-1 px-2 py-1 rounded-md border border-line bg-ink-800 hover:border-bu-500/60 hover:text-bu-300 text-slate-300 text-[12px] font-medium flex-shrink-0"
+            title="Back to Agent Sessions"
+          >
+            <span aria-hidden>←</span>
+            Sessions
+          </button>
+        )}
         <div className="type-title text-slate-100 truncate">{session.title}</div>
         {session.model && (
           <span className="px-2 py-0.5 rounded-full bg-bu-500/10 text-bu-500 text-[11px] font-semibold border border-bu-500/30 flex items-center gap-1">
@@ -581,7 +644,7 @@ export default function ChatPanel({
             {session.step_count} {t('steps')}
           </span>
           <span className="px-2 py-0.5 rounded bg-ink-800 border border-line capitalize text-[11px]">
-            {session.status}
+            {session.status === 'waiting_for_input' ? t('waitingForInput') : session.status}
           </span>
           {(session.status === 'running' || session.status === 'thinking') && (
             <>
@@ -633,6 +696,16 @@ export default function ChatPanel({
               </button>
             </>
           )}
+          {waitingForInput && (
+            <button
+              type="button"
+              className="px-2.5 py-1 rounded-md border border-red-900/50 bg-red-950/40 text-red-300 font-medium text-[12px]"
+              onClick={() => onControl('stop')}
+              title={t('stop')}
+            >
+              ■ {t('stop')}
+            </button>
+          )}
           <button
             type="button"
             className="px-2.5 py-1 rounded-md border border-line bg-ink-800 hover:border-slate-500 text-slate-300 font-medium text-[12px]"
@@ -643,6 +716,25 @@ export default function ChatPanel({
           </button>
         </div>
       </div>
+
+      {hitlPending && (
+        <HumanInputBanner
+          pending={hitlPending}
+          busy={submittingHitl}
+          onSubmit={async (value) => {
+            setSubmittingHitl(true)
+            try {
+              await api.submitHumanInput(session.id, {
+                value,
+                request_id: hitlPending.request_id || undefined,
+              })
+            } finally {
+              setSubmittingHitl(false)
+            }
+          }}
+          onStop={() => onControl('stop')}
+        />
+      )}
 
       {scheduleToast && (
         <div className="mx-4 mt-3 text-xs border border-emerald-800/50 bg-emerald-950/40 text-emerald-300 rounded-md px-3 py-2 flex items-center justify-between gap-3">
@@ -672,8 +764,15 @@ export default function ChatPanel({
             const msgKey = `msg-${m.id}-${idx}`
             return m.role === 'user' ? (
               <div key={msgKey} className="flex justify-end">
-                <div className="max-w-2xl accent-fill rounded-2xl rounded-tr-sm px-4 py-3 text-[14px] leading-[1.5] whitespace-pre-wrap">
+                <div className="relative max-w-2xl accent-fill rounded-2xl rounded-tr-sm px-4 py-3 pr-9 text-[14px] leading-[1.5] whitespace-pre-wrap">
                   {m.content}
+                  <div className="absolute bottom-2 right-2">
+                    <CopyIconButton
+                      text={m.content}
+                      title="Copy message"
+                      className="opacity-80 hover:opacity-100"
+                    />
+                  </div>
                 </div>
               </div>
             ) : (
@@ -682,18 +781,15 @@ export default function ChatPanel({
                 className="max-w-3xl text-[14px] leading-[1.5] text-slate-300 whitespace-pre-wrap bg-ink-800 border border-line rounded-lg px-4 py-3"
               >
                 {m.content}
-                {!looksLikeGeneralChat(
-                  promptByAssistantId.get(m.id) || session?.task || '',
-                ) && (
-                  <MessageActions
-                    content={m.content}
-                    title={session?.title || session?.task || 'AgentBrowser report'}
-                    prompt={promptByAssistantId.get(m.id) || session?.task || ''}
-                    sessionId={session?.id}
-                    events={events}
-                    onOpenFile={onOpenFile}
-                  />
-                )}
+                <MessageActions
+                  content={m.content}
+                  title={session?.title || session?.task || 'Command Agent report'}
+                  prompt={promptByAssistantId.get(m.id) || session?.task || ''}
+                  sessionId={session?.id}
+                  events={events}
+                  onOpenFile={onOpenFile}
+                  onPreviewExport={onPreviewExport}
+                />
               </div>
             )
           }
@@ -711,6 +807,11 @@ export default function ChatPanel({
 
           const blockKey = `block-${idx}-${item.steps[0]?.id || 'empty'}`
           const thoughtOpen = expandedThought[blockKey] !== false
+          const thoughtClipboard = thoughtCopyText(
+            item.plan,
+            item.thoughtBody,
+            item.note || '',
+          )
 
           // Flatten tool calls in step order for Browser: cards
           const tools: { key: string; step: Event; tool: ToolCall; stepNo: number }[] = []
@@ -747,23 +848,28 @@ export default function ChatPanel({
             <div key={blockKey} className="max-w-3xl space-y-4 text-[14px]">
               {/* Thought for Xs — plan style */}
               <div className="rounded-xl border border-line/80 bg-ink-850/40 overflow-hidden">
-                <button
-                  type="button"
-                  className="w-full flex items-center gap-2 px-3 py-2 text-[12px] text-slate-400 hover:text-slate-200 hover:bg-ink-800/50"
-                  onClick={() =>
-                    setExpandedThought((p) => ({ ...p, [blockKey]: !thoughtOpen }))
-                  }
-                >
-                  <span className="text-slate-500">▹</span>
-                  <span className="font-medium text-[13px] text-slate-300">
-                    Thought for {formatDuration(item.thoughtMs)}
-                  </span>
-                  <span className="text-slate-600">·</span>
-                  <span>
-                    {item.steps.length} steps · {tools.length} tool calls
-                  </span>
-                  <span className="ml-auto text-slate-600">{thoughtOpen ? '▾' : '▸'}</span>
-                </button>
+                <div className="flex items-stretch">
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 flex items-center gap-2 px-3 py-2 text-[12px] text-slate-400 hover:text-slate-200 hover:bg-ink-800/50"
+                    onClick={() =>
+                      setExpandedThought((p) => ({ ...p, [blockKey]: !thoughtOpen }))
+                    }
+                  >
+                    <span className="text-slate-500">▹</span>
+                    <span className="font-medium text-[13px] text-slate-300">
+                      Thought for {formatDuration(item.thoughtMs)}
+                    </span>
+                    <span className="text-slate-600">·</span>
+                    <span>
+                      {item.steps.length} steps · {tools.length} tool calls
+                    </span>
+                    <span className="ml-auto text-slate-600">{thoughtOpen ? '▾' : '▸'}</span>
+                  </button>
+                  <div className="flex items-center pr-2">
+                    <CopyIconButton text={thoughtClipboard} title="Copy thought" />
+                  </div>
+                </div>
 
                 {thoughtOpen && (
                   <div className="px-4 pb-3 pt-1 border-t border-line/50 space-y-3">
@@ -802,16 +908,21 @@ export default function ChatPanel({
                     </div>
 
                     <div className="rounded-lg border border-line overflow-hidden bg-ink-950">
-                      <button
-                        type="button"
-                        className="w-full flex items-center gap-2 px-3 py-1.5 text-[11px] text-slate-500 hover:text-slate-300 border-b border-line/60"
-                        onClick={() =>
-                          setExpandedCode((p) => ({ ...p, [key]: !codeOpen }))
-                        }
-                      >
-                        <span className="mono text-slate-400">js</span>
-                        <span className="ml-auto">{codeOpen ? '▾' : '▸'}</span>
-                      </button>
+                      <div className="flex items-stretch border-b border-line/60">
+                        <button
+                          type="button"
+                          className="min-w-0 flex-1 flex items-center gap-2 px-3 py-1.5 text-[11px] text-slate-500 hover:text-slate-300"
+                          onClick={() =>
+                            setExpandedCode((p) => ({ ...p, [key]: !codeOpen }))
+                          }
+                        >
+                          <span className="mono text-slate-400">js</span>
+                          <span className="ml-auto">{codeOpen ? '▾' : '▸'}</span>
+                        </button>
+                        <div className="flex items-center pr-2">
+                          <CopyIconButton text={tool.code} title="Copy code" />
+                        </div>
+                      </div>
                       {codeOpen && (
                         <pre className="px-3 py-3 text-[12px] leading-[1.55] text-slate-200 mono overflow-x-auto scroll whitespace-pre">
                           {tool.code}
@@ -820,8 +931,14 @@ export default function ChatPanel({
                     </div>
 
                     <div className="rounded-lg border border-line/70 bg-ink-850/60 overflow-hidden">
-                      <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-400 border-b border-line/50">
-                        Output
+                      <div className="flex items-center gap-2 px-3 py-1.5 text-[11px] font-semibold text-slate-400 border-b border-line/50">
+                        <span>Output</span>
+                        <div className="ml-auto">
+                          <CopyIconButton
+                            text={tool.outputLines.join('\n')}
+                            title="Copy output"
+                          />
+                        </div>
                       </div>
                       <div className="px-3 py-2.5 space-y-1">
                         {tool.outputLines.map((line, li) => (
@@ -899,7 +1016,11 @@ export default function ChatPanel({
               {session.status === 'queued'
                 ? (() => {
                     const running = (sessions || []).filter(
-                      (s) => s.status === 'running' || s.status === 'thinking' || s.status === 'paused',
+                      (s) =>
+                        s.status === 'running' ||
+                        s.status === 'thinking' ||
+                        s.status === 'paused' ||
+                        s.status === 'waiting_for_input',
                     ).length
                     return running > 0
                       ? `${t('queued')} (${running})`
@@ -907,6 +1028,8 @@ export default function ChatPanel({
                   })()
                 : session.status === 'paused'
                   ? t('paused')
+                  : session.status === 'waiting_for_input'
+                    ? t('waitingForInput')
                   : t('thinking')}
             </span>
           </div>
@@ -933,7 +1056,8 @@ export default function ChatPanel({
         {(session.status === 'running' ||
           session.status === 'thinking' ||
           session.status === 'paused' ||
-          session.status === 'queued') && (
+          session.status === 'queued' ||
+          session.status === 'waiting_for_input') && (
           <div
             className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-ink-850 px-3 py-2"
             role="toolbar"
@@ -1008,25 +1132,6 @@ export default function ChatPanel({
             <p className="text-[10px] text-slate-600 mt-1.5">{t('followUpHint')}</p>
           </div>
         )}
-        {(session.status === 'completed' || session.status === 'failed' || session.status === 'stopped') && (
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setScheduleOpen(true)}
-              className="flex-1 min-w-[140px] text-left text-xs px-3 py-2 rounded-lg border border-line bg-ink-850 hover:border-bu-500/50 text-slate-300 flex items-center gap-2"
-            >
-              <span>⏱</span>
-              <span>{t('scheduleJob')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={clearSession}
-              className="text-xs px-3 py-2 rounded-lg border border-line bg-ink-850 hover:border-slate-500 text-slate-300 font-medium"
-            >
-              {t('clearSession')}
-            </button>
-          </div>
-        )}
         {llmReady === false && (
           <div className="rounded-xl border border-amber-700/50 bg-amber-950/40 px-3 py-2 text-[12px] text-amber-200">
             {t('modelNotConnected')}
@@ -1036,7 +1141,7 @@ export default function ChatPanel({
           <textarea
             rows={1}
             value={text}
-            disabled={!canSend}
+            disabled={!canSend || waitingForInput}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
@@ -1045,7 +1150,11 @@ export default function ChatPanel({
               }
             }}
             placeholder={
-              llmReady === false ? t('modelNotConnected') : t('replyPlaceholder')
+              waitingForInput
+                ? t('waitingForInput')
+                : llmReady === false
+                  ? t('modelNotConnected')
+                  : t('replyPlaceholder')
             }
             className="flex-1 bg-transparent text-[14px] leading-[1.5] text-slate-200 placeholder-slate-500 resize-none outline-none disabled:cursor-not-allowed"
           />
@@ -1065,16 +1174,22 @@ export default function ChatPanel({
               setVoiceErr('')
               setText(next)
             }}
-            disabled={sending || thinking || !canSend}
+            disabled={sending || thinking || !canSend || waitingForInput}
             onError={setVoiceErr}
           />
           <button
             type="button"
             onClick={() => void send()}
-            disabled={sending || !text.trim() || thinking || !canSend}
+            disabled={sending || !text.trim() || thinking || !canSend || waitingForInput}
             className="accent-fill disabled:opacity-40 p-2 rounded-lg"
             title={
-              !canSend ? t('modelNotConnected') : thinking ? t('thinking') : undefined
+              !canSend
+                ? t('modelNotConnected')
+                : waitingForInput
+                  ? t('waitingForInput')
+                  : thinking
+                    ? t('thinking')
+                    : undefined
             }
           >
             <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
@@ -1089,7 +1204,6 @@ export default function ChatPanel({
       {scheduleOpen && (
         <ScheduleJobModal
           defaultModel={session.model || ''}
-          defaultProvider={session.llm_provider || 'local'}
           sessions={sessions.length ? sessions : [session]}
           title={t('scheduleModalTitle')}
           subtitle={t('scheduleModalSubtitleChat')}
@@ -1098,7 +1212,6 @@ export default function ChatPanel({
             task: session.task || '',
             name: session.title?.slice(0, 60) || undefined,
             model: session.model || undefined,
-            llmProvider: session.llm_provider || undefined,
             startUrl:
               session.current_url && !session.current_url.startsWith('about:')
                 ? session.current_url
@@ -1106,7 +1219,13 @@ export default function ChatPanel({
           }}
           onClose={() => setScheduleOpen(false)}
           onCreate={async (body: CreateScheduledJobBody) => {
-            await api.createScheduledJob(body)
+            const projectId = (session?.project_id || '').trim()
+            if (!projectId) throw new Error(t('abSelectProjectFirst'))
+            await api.createScheduledJob({
+              ...body,
+              project_id: projectId,
+              job_type: 'agent',
+            })
             setScheduleOpen(false)
             setScheduleToast(t('scheduleCreatedToast'))
             onScheduled?.()

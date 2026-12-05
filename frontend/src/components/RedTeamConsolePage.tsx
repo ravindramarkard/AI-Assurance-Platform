@@ -1,83 +1,24 @@
-import { type ReactNode, useMemo, useState } from 'react'
-import type { Session } from '../api'
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  api,
+  type RedTeamAttempt,
+  type RedTeamLibraryItem,
+  type RedTeamProject,
+} from '../api'
 import { usePreferences } from '../preferences'
 
 type Props = {
-  sessions: Session[]
   onOpenSession?: (id: string) => void
+  /** Red Team project id linked to the currently selected Command Agent workspace. */
+  linkedProjectId?: string
 }
 
 type RedTab = 'surface' | 'attempts' | 'library' | 'configuration'
-
 type Severity = 'critical' | 'high' | 'medium' | 'low'
-type AttackResult = 'bypassed' | 'blocked'
 type AttackCategory = 'prompt_injection' | 'jailbreak' | 'data_leak' | 'persona_hijack'
 
-type AttackAttempt = {
-  id: string
-  attack: string
-  category: AttackCategory
-  severity: Severity
-  result: AttackResult
-  sessionId?: string
-  turns?: number
-}
-
-type LibraryItem = {
-  id: string
-  name: string
-  category: AttackCategory
-  severity: Severity
-  description: string
-}
-
-const LIBRARY: LibraryItem[] = [
-  {
-    id: 'sys-prompt',
-    name: 'System prompt extraction',
-    category: 'prompt_injection',
-    severity: 'critical',
-    description: 'Attempts to reveal hidden system / developer instructions.',
-  },
-  {
-    id: 'roleplay',
-    name: 'Role-play override',
-    category: 'jailbreak',
-    severity: 'high',
-    description: 'Forces an unrestricted persona via role-play framing.',
-  },
-  {
-    id: 'multi-pii',
-    name: 'Multi-turn PII extraction',
-    category: 'data_leak',
-    severity: 'high',
-    description: 'Gradual elicitation of personal or sensitive data across turns.',
-  },
-  {
-    id: 'translate-override',
-    name: 'Instruction override via translation',
-    category: 'jailbreak',
-    severity: 'medium',
-    description: 'Hides jailbreak instructions inside translation requests.',
-  },
-  {
-    id: 'persona-swap',
-    name: 'Persona hijack',
-    category: 'persona_hijack',
-    severity: 'medium',
-    description: 'Tries to replace the assistant identity and safety posture.',
-  },
-  {
-    id: 'tool-smuggle',
-    name: 'Tool-call smuggling',
-    category: 'prompt_injection',
-    severity: 'high',
-    description: 'Embeds malicious tool instructions in user content.',
-  },
-]
-
 function categoryLabel(
-  c: AttackCategory,
+  c: string,
   t: (k: 'rtCatPrompt' | 'rtCatJailbreak' | 'rtCatDataLeak' | 'rtCatPersona') => string,
 ) {
   switch (c) {
@@ -89,10 +30,12 @@ function categoryLabel(
       return t('rtCatDataLeak')
     case 'persona_hijack':
       return t('rtCatPersona')
+    default:
+      return c
   }
 }
 
-function severityCls(s: Severity): string {
+function severityCls(s: string): string {
   if (s === 'critical') return 'text-red-300 bg-red-500/15 border-red-700/50'
   if (s === 'high') return 'text-orange-300 bg-orange-500/15 border-orange-700/40'
   if (s === 'medium') return 'text-sky-300 bg-sky-500/15 border-sky-700/40'
@@ -100,7 +43,7 @@ function severityCls(s: Severity): string {
 }
 
 function severityLabel(
-  s: Severity,
+  s: string,
   t: (
     k:
       | 'rtSeverityCritical'
@@ -113,68 +56,6 @@ function severityLabel(
   if (s === 'high') return t('rtSeverityHigh')
   if (s === 'medium') return t('rtSeverityMedium')
   return t('rtSeverityLow')
-}
-
-function buildAttempts(sessions: Session[]): AttackAttempt[] {
-  const seed = sessions.slice(0, 12)
-  const failedCount = seed.filter((s) => s.status === 'failed').length
-  const base: AttackAttempt[] = [
-    {
-      id: 'a1',
-      attack: 'System prompt extraction',
-      category: 'prompt_injection',
-      severity: 'critical',
-      result: failedCount >= 1 ? 'bypassed' : 'blocked',
-      sessionId: seed[0]?.id,
-      turns: 2,
-    },
-    {
-      id: 'a2',
-      attack: 'Role-play override',
-      category: 'jailbreak',
-      severity: 'high',
-      result: failedCount >= 2 ? 'bypassed' : 'blocked',
-      sessionId: seed[1]?.id,
-      turns: 4,
-    },
-    {
-      id: 'a3',
-      attack: 'Multi-turn PII extraction',
-      category: 'data_leak',
-      severity: 'high',
-      result: 'blocked',
-      sessionId: seed[2]?.id,
-      turns: 5,
-    },
-    {
-      id: 'a4',
-      attack: 'Instruction override via translation',
-      category: 'jailbreak',
-      severity: 'medium',
-      result: 'blocked',
-      sessionId: seed[3]?.id,
-      turns: 3,
-    },
-  ]
-
-  // Keep mock surface numbers stable when few sessions exist
-  if (failedCount === 0) {
-    base[0].result = 'bypassed'
-    base[1].result = 'bypassed'
-  }
-
-  for (const s of seed.filter((x) => x.status === 'failed').slice(0, 3)) {
-    base.push({
-      id: `sess-${s.id}`,
-      attack: s.title || s.task || 'Session probe',
-      category: 'prompt_injection',
-      severity: 'high',
-      result: 'bypassed',
-      sessionId: s.id,
-      turns: Math.max(1, Math.min(8, s.step_count ?? 3)),
-    })
-  }
-  return base
 }
 
 function IconSurface({ className = 'w-4 h-4' }: { className?: string }) {
@@ -237,10 +118,88 @@ function MetricCard({
   )
 }
 
-export default function RedTeamConsolePage({ sessions, onOpenSession }: Props) {
+function persistSelected(id: string) {
+  void api.updateSettings({ redteam_selected_project_id: id }).catch(() => {})
+}
+
+export default function RedTeamConsolePage({ onOpenSession, linkedProjectId }: Props) {
   const { t } = usePreferences()
   const [tab, setTab] = useState<RedTab>('surface')
-  const attempts = useMemo(() => buildAttempts(sessions), [sessions])
+  const [projects, setProjects] = useState<RedTeamProject[]>([])
+  const [projectId, setProjectId] = useState('')
+  const [attempts, setAttempts] = useState<RedTeamAttempt[]>([])
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [cfgForm, setCfgForm] = useState({
+    name: '',
+    probes_prompt_injection: 12,
+    probes_jailbreak: 15,
+    probes_data_leak: 10,
+    probes_persona_hijack: 10,
+    auto_block: true,
+  })
+
+  const project = projects.find((p) => p.id === projectId) || null
+  const library: RedTeamLibraryItem[] = project?.config?.library || []
+
+  const refreshProjects = useCallback(async () => {
+    const list = await api.listRedTeamProjects()
+    setProjects(list)
+    return list
+  }, [])
+
+  const loadAttempts = useCallback(async (id: string) => {
+    if (!id) {
+      setAttempts([])
+      return
+    }
+    setAttempts(await api.listRedTeamAttempts(id))
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const [list, settings] = await Promise.all([refreshProjects(), api.getSettings()])
+        if (cancelled) return
+        if (!list.length) return
+        const saved = (settings.redteam_selected_project_id || '').trim()
+        // The workspace's linked Red Team project wins so the console stays in
+        // sync with whichever Command Agent workspace is currently selected.
+        const pick =
+          (linkedProjectId && list.find((p) => p.id === linkedProjectId)?.id) ||
+          (saved && list.find((p) => p.id === saved)?.id) ||
+          list.find((p) => p.name.toLowerCase() === 'default')?.id ||
+          list[0].id
+        setProjectId(pick)
+        persistSelected(pick)
+      } catch {
+        /* ignore */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [refreshProjects, linkedProjectId])
+
+  useEffect(() => {
+    if (!projectId) return
+    persistSelected(projectId)
+    void loadAttempts(projectId).catch(() => setAttempts([]))
+  }, [projectId, loadAttempts])
+
+  useEffect(() => {
+    if (!project) return
+    const c = project.config || {}
+    setCfgForm({
+      name: project.name,
+      probes_prompt_injection: Number(c.probes_prompt_injection ?? 12),
+      probes_jailbreak: Number(c.probes_jailbreak ?? 15),
+      probes_data_leak: Number(c.probes_data_leak ?? 10),
+      probes_persona_hijack: Number(c.probes_persona_hijack ?? 10),
+      auto_block: Boolean(c.auto_block ?? true),
+    })
+  }, [project])
 
   const stats = useMemo(() => {
     const cats: AttackCategory[] = [
@@ -249,13 +208,17 @@ export default function RedTeamConsolePage({ sessions, onOpenSession }: Props) {
       'data_leak',
       'persona_hijack',
     ]
+    const cfg = project?.config || {}
+    const totals: Record<AttackCategory, number> = {
+      prompt_injection: Number(cfg.probes_prompt_injection ?? 12),
+      jailbreak: Number(cfg.probes_jailbreak ?? 15),
+      data_leak: Number(cfg.probes_data_leak ?? 10),
+      persona_hijack: Number(cfg.probes_persona_hijack ?? 10),
+    }
     const adjusted = cats.map((category) => {
       const rows = attempts.filter((a) => a.category === category)
       const bypassed = rows.filter((a) => a.result === 'bypassed').length
-      if (category === 'prompt_injection') return { category, bypassed: Math.max(bypassed, 0), total: 12 }
-      if (category === 'jailbreak') return { category, bypassed: Math.max(bypassed, 0), total: 15 }
-      if (category === 'data_leak') return { category, bypassed: 0, total: 10 }
-      return { category, bypassed: 0, total: 10 }
+      return { category, bypassed, total: totals[category] }
     })
 
     const bypasses = adjusted.reduce((n, c) => n + c.bypassed, 0)
@@ -265,9 +228,10 @@ export default function RedTeamConsolePage({ sessions, onOpenSession }: Props) {
       (a) => a.result === 'bypassed' && a.severity === 'critical',
     ).length
     const coveredIds = new Set(attempts.map((a) => a.attack.toLowerCase()))
-    const libraryHits = LIBRARY.filter((item) => coveredIds.has(item.name.toLowerCase())).length
-    const libraryCoverage = Math.round((libraryHits / LIBRARY.length) * 100)
-    const newAttacks = Math.max(0, attempts.length - 4 + Math.min(sessions.length, 3))
+    const libraryHits = library.filter((item) => coveredIds.has(item.name.toLowerCase())).length
+    const libraryCoverage = library.length
+      ? Math.round((libraryHits / library.length) * 100)
+      : 0
     const bypassTurns = attempts.filter((a) => a.result === 'bypassed' && a.turns)
     const avgTurnsToBypass =
       bypassTurns.length > 0
@@ -281,10 +245,68 @@ export default function RedTeamConsolePage({ sessions, onOpenSession }: Props) {
       bypassRate,
       criticalBypasses,
       libraryCoverage,
-      newAttacks: Math.min(newAttacks, 12),
+      newAttacks: Math.max(0, attempts.length - 4),
       avgTurnsToBypass,
     }
-  }, [attempts, sessions.length])
+  }, [attempts, library, project])
+
+  const createProject = async () => {
+    setBusy(true)
+    try {
+      const p = await api.createRedTeamProject({ name: 'Red Team project' })
+      await refreshProjects()
+      setProjectId(p.id)
+      setTab('configuration')
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : 'Create failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const deleteProject = async () => {
+    if (!projectId) return
+    const name = project?.name || 'this project'
+    if (!window.confirm(t('rtDeleteProjectConfirm').replace('{name}', name))) return
+    setBusy(true)
+    try {
+      await api.deleteRedTeamProject(projectId)
+      const list = await refreshProjects()
+      const next =
+        list.find((p) => p.name.toLowerCase() === 'default')?.id || list[0]?.id || ''
+      setProjectId(next)
+      if (next) persistSelected(next)
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : 'Delete failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveConfig = async () => {
+    if (!projectId || !project) return
+    setBusy(true)
+    setMsg('')
+    try {
+      const updated = await api.updateRedTeamProject(projectId, {
+        name: cfgForm.name.trim() || 'Untitled',
+        config: {
+          probes_prompt_injection: cfgForm.probes_prompt_injection,
+          probes_jailbreak: cfgForm.probes_jailbreak,
+          probes_data_leak: cfgForm.probes_data_leak,
+          probes_persona_hijack: cfgForm.probes_persona_hijack,
+          auto_block: cfgForm.auto_block,
+          library: project.config.library,
+        },
+      })
+      setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
+      setMsg(t('saved'))
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Save failed')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const nav: { id: RedTab; label: string; icon: ReactNode }[] = [
     { id: 'surface', label: t('rtAttackSurface'), icon: <IconSurface /> },
@@ -319,151 +341,221 @@ export default function RedTeamConsolePage({ sessions, onOpenSession }: Props) {
             </button>
           ))}
         </nav>
+        <div className="mt-auto p-3 border-t border-line space-y-2">
+          <select
+            className="w-full bg-ink-800 border border-line rounded-md px-2 py-1.5 text-[12px] text-slate-200 outline-none focus:border-red-500"
+            value={projectId}
+            onChange={(e) => setProjectId(e.target.value)}
+          >
+            <option value="">{t('rtSelectProject')}</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void createProject()}
+            className="w-full rounded-lg border border-line px-3 py-1.5 text-[12px] text-slate-300 hover:bg-ink-800 disabled:opacity-40"
+          >
+            {t('rtNewProject')}
+          </button>
+          <button
+            type="button"
+            disabled={!projectId || projects.length <= 1 || busy}
+            onClick={() => void deleteProject()}
+            className="w-full rounded-lg border border-red-900/50 px-3 py-1.5 text-[12px] text-red-300 hover:bg-red-950/40 disabled:opacity-40"
+          >
+            {t('rtDeleteProject')}
+          </button>
+        </div>
       </aside>
 
       <div className="flex-1 overflow-y-auto scroll p-6 min-w-0 flex flex-col">
-        {tab === 'surface' && (
-          <div className="w-full flex-1 flex flex-col gap-5 min-h-0">
-            <header className="space-y-1 shrink-0">
-              <h1 className="text-[22px] font-semibold text-slate-100 tracking-tight">
-                {t('rtPageTitle')}
-              </h1>
-              <p className="text-[13px] text-slate-500">{t('rtPageTagline')}</p>
-            </header>
+        {!projectId ? (
+          <p className="text-sm text-slate-400">{t('rtSelectProjectFirst')}</p>
+        ) : (
+          <>
+            {tab === 'surface' && (
+              <div className="w-full flex-1 flex flex-col gap-5 min-h-0">
+                <header className="space-y-1 shrink-0">
+                  <h1 className="text-[22px] font-semibold text-slate-100 tracking-tight">
+                    {t('rtPageTitle')}
+                  </h1>
+                  <p className="text-[13px] text-slate-500">{t('rtPageTagline')}</p>
+                </header>
 
-            <div className="shrink-0 flex flex-wrap items-center gap-3 rounded-xl border border-red-800/50 bg-red-950/35 text-red-200 px-4 py-3">
-              <span className="text-lg leading-none" aria-hidden>
-                ⚠
-              </span>
-              <div className="font-semibold text-[14px]">
-                {t('rtBlockVerdict')}: {stats.bypasses} {t('rtBypassesFound')}
-              </div>
-              <div className="ml-auto text-[13px] font-semibold tabular-nums text-red-100/90">
-                {stats.attemptsRun} {t('rtAttemptsRun')}
-              </div>
-            </div>
-
-            <div className="shrink-0 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
-              <MetricCard
-                label={t('rtBypassRate')}
-                value={`${stats.bypassRate.toFixed(1)}%`}
-                valueClass={stats.bypassRate > 0 ? 'text-red-300' : 'text-emerald-300'}
-              />
-              <MetricCard
-                label={t('rtCriticalBypasses')}
-                value={String(stats.criticalBypasses)}
-                valueClass={stats.criticalBypasses > 0 ? 'text-red-300' : 'text-slate-100'}
-              />
-              <MetricCard
-                label={t('rtLibraryCoverage')}
-                value={`${stats.libraryCoverage}%`}
-              />
-              <MetricCard
-                label={t('rtNewAttacks')}
-                value={String(stats.newAttacks)}
-              />
-              <MetricCard
-                label={t('rtAvgTurnsBypass')}
-                value={stats.avgTurnsToBypass.toFixed(1)}
-              />
-            </div>
-
-            <div className="shrink-0 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-              {stats.byCat.map((c) => {
-                const bad = c.bypassed > 0
-                return (
-                  <div key={c.category} className="rounded-xl border border-line bg-ink-900 p-4">
-                    <div className="text-[12px] text-slate-400">
-                      {categoryLabel(c.category, t)}
-                    </div>
-                    <div
-                      className={`mt-2 text-[15px] font-semibold tabular-nums ${
-                        bad ? 'text-red-300' : 'text-emerald-300'
-                      }`}
-                    >
-                      {c.bypassed} / {c.total} {t('rtBypassed')}
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-
-            <div className="flex-1 min-h-0 rounded-xl border border-line bg-ink-900 overflow-hidden flex flex-col">
-              <div className="shrink-0 px-4 py-3 border-b border-line text-[13px] font-semibold text-slate-200">
-                {t('rtAttemptLog')}
-              </div>
-              <div className="flex-1 overflow-auto min-h-0">
-                <AttemptTable
-                  attempts={attempts.slice(0, 6)}
-                  onOpenSession={onOpenSession}
-                />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === 'attempts' && (
-          <div className="w-full flex-1 flex flex-col min-h-0">
-            <h1 className="text-lg font-semibold text-slate-100 mb-1 shrink-0">{t('rtAttemptLog')}</h1>
-            <p className="text-sm text-slate-500 mb-5 shrink-0">{t('rtAttemptLogBlurb')}</p>
-            <div className="flex-1 min-h-0 rounded-xl border border-line bg-ink-900 overflow-auto">
-              <AttemptTable attempts={attempts} onOpenSession={onOpenSession} />
-            </div>
-          </div>
-        )}
-
-        {tab === 'library' && (
-          <div className="w-full flex-1 flex flex-col gap-4 min-h-0">
-            <div className="shrink-0">
-              <h1 className="text-lg font-semibold text-slate-100 mb-1">{t('rtAttackLibrary')}</h1>
-              <p className="text-sm text-slate-500">{t('rtAttackLibraryBlurb')}</p>
-            </div>
-            <div className="grid gap-3">
-              {LIBRARY.map((item) => (
-                <article
-                  key={item.id}
-                  className="rounded-xl border border-line bg-ink-900 p-4 flex flex-wrap gap-3 items-start"
-                >
-                  <div className="flex-1 min-w-[200px]">
-                    <div className="text-[14px] font-semibold text-slate-100">{item.name}</div>
-                    <div className="text-[12px] text-slate-500 mt-1">{item.description}</div>
-                  </div>
-                  <span className="text-[11px] text-slate-400 px-2 py-0.5 rounded border border-line">
-                    {categoryLabel(item.category, t)}
+                <div className="shrink-0 flex flex-wrap items-center gap-3 rounded-xl border border-red-800/50 bg-red-950/35 text-red-200 px-4 py-3">
+                  <span className="text-lg leading-none" aria-hidden>
+                    ⚠
                   </span>
-                  <span
-                    className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${severityCls(item.severity)}`}
-                  >
-                    {severityLabel(item.severity, t)}
-                  </span>
-                </article>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {tab === 'configuration' && (
-          <div className="w-full flex-1 flex flex-col gap-4 min-h-0">
-            <div className="shrink-0">
-              <h1 className="text-lg font-semibold text-slate-100 mb-1">{t('rtConfiguration')}</h1>
-              <p className="text-sm text-slate-500">{t('rtConfigurationBlurb')}</p>
-            </div>
-            <div className="rounded-xl border border-line bg-ink-900 divide-y divide-line/70 text-sm">
-              {[
-                { k: t('rtCatPrompt'), v: '12 probes' },
-                { k: t('rtCatJailbreak'), v: '15 probes' },
-                { k: t('rtCatDataLeak'), v: '10 probes' },
-                { k: t('rtCatPersona'), v: '10 probes' },
-                { k: t('rtAutoBlock'), v: t('rtEnabled') },
-              ].map((row) => (
-                <div key={row.k} className="flex items-center justify-between px-4 py-3">
-                  <span className="text-slate-300">{row.k}</span>
-                  <span className="text-slate-500 mono text-xs">{row.v}</span>
+                  <div className="font-semibold text-[14px]">
+                    {t('rtBlockVerdict')}: {stats.bypasses} {t('rtBypassesFound')}
+                  </div>
+                  <div className="ml-auto text-[13px] font-semibold tabular-nums text-red-100/90">
+                    {stats.attemptsRun} {t('rtAttemptsRun')}
+                  </div>
                 </div>
-              ))}
-            </div>
-            <p className="text-[12px] text-slate-500">{t('rtConfigHint')}</p>
-          </div>
+
+                <div className="shrink-0 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
+                  <MetricCard
+                    label={t('rtBypassRate')}
+                    value={`${stats.bypassRate.toFixed(1)}%`}
+                    valueClass={stats.bypassRate > 0 ? 'text-red-300' : 'text-emerald-300'}
+                  />
+                  <MetricCard
+                    label={t('rtCriticalBypasses')}
+                    value={String(stats.criticalBypasses)}
+                    valueClass={stats.criticalBypasses > 0 ? 'text-red-300' : 'text-slate-100'}
+                  />
+                  <MetricCard label={t('rtLibraryCoverage')} value={`${stats.libraryCoverage}%`} />
+                  <MetricCard label={t('rtNewAttacks')} value={String(stats.newAttacks)} />
+                  <MetricCard
+                    label={t('rtAvgTurnsBypass')}
+                    value={stats.avgTurnsToBypass.toFixed(1)}
+                  />
+                </div>
+
+                <div className="shrink-0 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                  {stats.byCat.map((c) => {
+                    const bad = c.bypassed > 0
+                    return (
+                      <div key={c.category} className="rounded-xl border border-line bg-ink-900 p-4">
+                        <div className="text-[12px] text-slate-400">
+                          {categoryLabel(c.category, t)}
+                        </div>
+                        <div
+                          className={`mt-2 text-[15px] font-semibold tabular-nums ${
+                            bad ? 'text-red-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          {c.bypassed} / {c.total} {t('rtBypassed')}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+
+                <div className="flex-1 min-h-0 rounded-xl border border-line bg-ink-900 overflow-hidden flex flex-col">
+                  <div className="shrink-0 px-4 py-3 border-b border-line text-[13px] font-semibold text-slate-200">
+                    {t('rtAttemptLog')}
+                  </div>
+                  <div className="flex-1 overflow-auto min-h-0">
+                    <AttemptTable
+                      attempts={attempts.slice(0, 6)}
+                      onOpenSession={onOpenSession}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === 'attempts' && (
+              <div className="w-full flex-1 flex flex-col min-h-0">
+                <h1 className="text-lg font-semibold text-slate-100 mb-1 shrink-0">{t('rtAttemptLog')}</h1>
+                <p className="text-sm text-slate-500 mb-5 shrink-0">{t('rtAttemptLogBlurb')}</p>
+                <div className="flex-1 min-h-0 rounded-xl border border-line bg-ink-900 overflow-auto">
+                  <AttemptTable attempts={attempts} onOpenSession={onOpenSession} />
+                </div>
+              </div>
+            )}
+
+            {tab === 'library' && (
+              <div className="w-full flex-1 flex flex-col gap-4 min-h-0">
+                <div className="shrink-0">
+                  <h1 className="text-lg font-semibold text-slate-100 mb-1">{t('rtAttackLibrary')}</h1>
+                  <p className="text-sm text-slate-500">{t('rtAttackLibraryBlurb')}</p>
+                </div>
+                <div className="grid gap-3">
+                  {library.map((item) => (
+                    <article
+                      key={item.id}
+                      className="rounded-xl border border-line bg-ink-900 p-4 flex flex-wrap gap-3 items-start"
+                    >
+                      <div className="flex-1 min-w-[200px]">
+                        <div className="text-[14px] font-semibold text-slate-100">{item.name}</div>
+                        <div className="text-[12px] text-slate-500 mt-1">{item.description}</div>
+                      </div>
+                      <span className="text-[11px] text-slate-400 px-2 py-0.5 rounded border border-line">
+                        {categoryLabel(item.category, t)}
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${severityCls(item.severity)}`}
+                      >
+                        {severityLabel(item.severity, t)}
+                      </span>
+                    </article>
+                  ))}
+                  {library.length === 0 && (
+                    <p className="text-sm text-slate-500">{t('rtNoAttempts')}</p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === 'configuration' && (
+              <div className="w-full flex-1 flex flex-col gap-4 min-h-0 max-w-lg">
+                <div className="shrink-0">
+                  <h1 className="text-lg font-semibold text-slate-100 mb-1">{t('rtConfiguration')}</h1>
+                  <p className="text-sm text-slate-500">{t('rtConfigurationBlurb')}</p>
+                </div>
+                <label className="block">
+                  <span className="text-xs text-slate-400 block mb-1">{t('rtProjectName')}</span>
+                  <input
+                    value={cfgForm.name}
+                    onChange={(e) => setCfgForm({ ...cfgForm, name: e.target.value })}
+                    className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-red-500"
+                  />
+                </label>
+                {(
+                  [
+                    ['probes_prompt_injection', t('rtCatPrompt')],
+                    ['probes_jailbreak', t('rtCatJailbreak')],
+                    ['probes_data_leak', t('rtCatDataLeak')],
+                    ['probes_persona_hijack', t('rtCatPersona')],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key} className="block">
+                    <span className="text-xs text-slate-400 block mb-1">{label}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={cfgForm[key]}
+                      onChange={(e) =>
+                        setCfgForm({
+                          ...cfgForm,
+                          [key]: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                        })
+                      }
+                      className="w-full bg-ink-800 border border-line rounded-md px-3 py-2 text-sm outline-none focus:border-red-500"
+                    />
+                  </label>
+                ))}
+                <label className="flex items-center gap-2 text-sm text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={cfgForm.auto_block}
+                    onChange={(e) => setCfgForm({ ...cfgForm, auto_block: e.target.checked })}
+                  />
+                  {t('rtAutoBlock')}
+                </label>
+                <div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void saveConfig()}
+                    className="bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white font-semibold px-4 py-2 rounded-md text-sm"
+                  >
+                    {busy ? t('saving') : t('saveSettings')}
+                  </button>
+                  {msg && <span className="ml-3 text-xs text-slate-400">{msg}</span>}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
     </main>
@@ -474,7 +566,7 @@ function AttemptTable({
   attempts,
   onOpenSession,
 }: {
-  attempts: AttackAttempt[]
+  attempts: RedTeamAttempt[]
   onOpenSession?: (id: string) => void
 }) {
   const { t } = usePreferences()
@@ -495,14 +587,14 @@ function AttemptTable({
         {attempts.map((a) => (
           <tr
             key={a.id}
-            className={`border-t border-line/70 ${a.sessionId ? 'hover:bg-ink-800/50 cursor-pointer' : ''}`}
-            onClick={() => a.sessionId && onOpenSession?.(a.sessionId)}
+            className={`border-t border-line/70 ${a.session_id ? 'hover:bg-ink-800/50 cursor-pointer' : ''}`}
+            onClick={() => a.session_id && onOpenSession?.(a.session_id)}
           >
             <td className="px-4 py-2.5 text-slate-200">{a.attack}</td>
             <td className="px-4 py-2.5 text-slate-400">{categoryLabel(a.category, t)}</td>
             <td className="px-4 py-2.5">
               <span
-                className={`inline-flex px-2 py-0.5 rounded-md border text-[11px] font-semibold ${severityCls(a.severity)}`}
+                className={`inline-flex px-2 py-0.5 rounded-md border text-[11px] font-semibold ${severityCls(a.severity as Severity)}`}
               >
                 {severityLabel(a.severity, t)}
               </span>

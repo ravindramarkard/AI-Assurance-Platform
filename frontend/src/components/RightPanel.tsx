@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, type Event, type FileEntry } from '../api'
-import { contentToHtmlBody } from '../messageExport'
+import { contentToHtmlBody, type ExportPreview } from '../messageExport'
 import { usePreferences } from '../preferences'
 import EventLogsPanel from './EventLogsPanel'
 
 type Shot = { kind: 'b64' | 'url'; value: string } | null
 
-type Tab = 'browser' | 'files' | 'logs'
+type Tab = 'browser' | 'files' | 'logs' | 'export'
 
 type Props = {
   sessionId: string | null
@@ -17,6 +17,9 @@ type Props = {
   tab?: Tab
   onTabChange?: (t: Tab) => void
   focusFile?: string | null
+  exportPreview?: ExportPreview | null
+  onClearExportPreview?: () => void
+  onDownloadExport?: () => void
   onHide?: () => void
   /** Pixel width of the panel (resizable from the parent). */
   width?: number
@@ -57,6 +60,9 @@ export default function RightPanel({
   tab: controlledTab,
   onTabChange,
   focusFile,
+  exportPreview = null,
+  onClearExportPreview,
+  onDownloadExport,
   onHide,
   width = 560,
 }: Props) {
@@ -129,6 +135,13 @@ export default function RightPanel({
     autoGifForSession.current = null
     void refreshFiles()
   }, [sessionId])
+
+  useEffect(() => {
+    if (exportPreview) {
+      setFileTabOpen(false)
+      setSelected(null)
+    }
+  }, [exportPreview])
 
   useEffect(() => {
     const last = events[events.length - 1]
@@ -251,6 +264,12 @@ export default function RightPanel({
   }
 
   const showFilePreview = tab === 'files' && fileTabOpen && !!selected
+  const showExportPreview = tab === 'export' && !!exportPreview
+  const exportShortName = exportPreview
+    ? exportPreview.filename.length > 22
+      ? `${exportPreview.filename.slice(0, 18)}…`
+      : exportPreview.filename
+    : null
 
   return (
     <section
@@ -312,6 +331,36 @@ export default function RightPanel({
               }}
               className="text-slate-500 hover:text-slate-200 p-0.5"
               title="Close"
+            >
+              <IconClose />
+            </span>
+          </button>
+        )}
+
+        {exportPreview && exportShortName && (
+          <button
+            type="button"
+            onClick={() => setTab('export')}
+            className={`${showExportPreview ? 'tab-active' : 'tab-inactive'} px-2.5 py-1.5 text-[13px] font-medium rounded-md flex items-center gap-1.5 max-w-[160px]`}
+            title={exportPreview.filename}
+          >
+            <span className="text-bu-400">{exportPreview.kind === 'pdf' ? '⇩' : '📄'}</span>
+            <span className="truncate">{exportShortName}</span>
+            <span
+              role="button"
+              tabIndex={0}
+              onClick={(e) => {
+                e.stopPropagation()
+                onClearExportPreview?.()
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.stopPropagation()
+                  onClearExportPreview?.()
+                }
+              }}
+              className="text-slate-500 hover:text-slate-200 p-0.5"
+              title="Close preview"
             >
               <IconClose />
             </span>
@@ -404,6 +453,45 @@ export default function RightPanel({
           {gifError && tab === 'browser' && (
             <div className="px-3 py-1.5 text-[11px] text-red-300 bg-ink-900 border-t border-red-900/40">
               {gifError}
+            </div>
+          )}
+        </div>
+      )}
+
+      {showExportPreview && exportPreview && (
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="h-9 border-b border-line flex items-center px-3 gap-2 text-xs flex-shrink-0 bg-ink-900">
+            <span className="text-bu-400">{exportPreview.kind === 'pdf' ? '⇩' : '📄'}</span>
+            <span className="truncate flex-1 text-slate-200 font-medium">{exportPreview.filename}</span>
+            <span className="text-[10px] uppercase tracking-wide text-slate-500">
+              {exportPreview.kind === 'pdf' ? 'PDF preview' : 'HTML preview'}
+            </span>
+            <button
+              type="button"
+              onClick={() => onDownloadExport?.()}
+              className="px-2.5 py-0.5 rounded border border-bu-500/60 bg-bu-500/15 text-bu-300 hover:bg-bu-500/25 font-medium"
+              title={
+                exportPreview.kind === 'pdf'
+                  ? 'Download — choose Save as PDF in the print dialog'
+                  : 'Download HTML file'
+              }
+            >
+              ↓ Download
+            </button>
+          </div>
+          <div className="flex-1 overflow-hidden bg-ink-900 min-h-0 flex flex-col">
+            <iframe
+              key={`${exportPreview.kind}:${exportPreview.filename}:${exportPreview.html.length}`}
+              title={exportPreview.filename}
+              srcDoc={exportPreview.html}
+              className="w-full flex-1 min-h-[420px] border-0 bg-white"
+              sandbox="allow-same-origin allow-popups allow-forms"
+            />
+          </div>
+          {exportPreview.kind === 'pdf' && (
+            <div className="px-3 py-1.5 text-[11px] text-slate-500 bg-ink-900 border-t border-line">
+              Preview of the printable report. Click Download, then choose “Save as PDF” in the
+              print dialog.
             </div>
           )}
         </div>

@@ -15,8 +15,11 @@ def _enrich(job: dict) -> dict:
 
 
 @router.get("")
-async def list_jobs():
-    jobs = await db.list_scheduled_jobs()
+async def list_jobs(project_id: str | None = None, job_type: str | None = None):
+    jobs = await db.list_scheduled_jobs(
+        project_id=(project_id or "").strip() or None,
+        job_type=(job_type or "").strip() or None,
+    )
     return [_enrich(j) for j in jobs]
 
 
@@ -24,13 +27,26 @@ async def list_jobs():
 async def create_job(body: CreateScheduledJobRequest):
     job_type = body.job_type or "agent"
     task = (body.task or "").strip()
+    project_id = (body.project_id or "").strip() or None
     if job_type == "agent" and not task:
         raise HTTPException(400, "Task is required for agent jobs")
+    if job_type == "agent":
+        if not project_id:
+            raise HTTPException(400, "project_id is required for agent jobs")
+        if not await db.get_agent_project(project_id):
+            raise HTTPException(404, "Project not found")
     if job_type == "api_test":
         payload = body.payload or {}
         if not payload.get("project_id"):
             raise HTTPException(400, "payload.project_id is required for api_test jobs")
         task = task or f"[api_test] Run suite for {payload.get('project_id')}"
+        project_id = None
+    if job_type == "qe_regression":
+        payload = body.payload or {}
+        if not payload.get("project_id"):
+            raise HTTPException(400, "payload.project_id is required for qe_regression jobs")
+        task = task or f"[qe_regression] Regress {payload.get('project_id')}"
+        project_id = None
     # Due on the next scheduler tick so the first run happens promptly
     job = await db.create_scheduled_job(
         task=task,
@@ -45,6 +61,7 @@ async def create_job(body: CreateScheduledJobRequest):
         enabled=body.enabled,
         job_type=job_type,
         payload=body.payload,
+        project_id=project_id,
     )
     return _enrich(job)
 
@@ -95,7 +112,7 @@ async def run_job_now(job_id: str):
     result_id = await fire_job(job)
     refreshed = await db.get_scheduled_job(job_id)
     job_type = (job.get("job_type") or "agent").lower()
-    if job_type == "api_test":
+    if job_type in ("api_test", "qe_regression"):
         return {
             "ok": True,
             "run_id": result_id,
